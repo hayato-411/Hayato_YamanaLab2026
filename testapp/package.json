@@ -1,0 +1,30 @@
+{
+  "name": "yamana-lab-testapp",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "build-questionnaire-workbook": "node scripts/build-questionnaire-workbook.js",
+    "watch-questionnaire-data": "node scripts/watch-questionnaire-data.js"
+  },
+  "dependencies": {
+    "@babel/runtime": "^8.0.0",
+    "async-lock": "^1.4.1",
+    "exceljs": "^4.4.0",
+    "html2canvas": "^1.4.1",
+    "katex": "0.12.0",
+    "mp4-muxer": "^5.2.2",
+    "next": "12.3.4",
+    "react": "17.0.2",
+    "react-dom": "17.0.2",
+    "react-tex": "^1.5.0"
+  },
+  "devDependencies": {
+    "@types/node": "16.18.126",
+    "@types/react": "17.0.90",
+    "@types/react-dom": "17.0.26",
+    "typescript": "4.9.5"
+  }
+}

@@ -1,0 +1,19 @@
+.page { min-height: 100vh; background: #faf9f3; padding: 32px clamp(16px, 4vw, 48px); }
+
+.top { display: flex; align-items: center; gap: 16px; margin-bottom: 20px; flex-wrap: wrap; }
+.top button { padding: 8px 18px; border-radius: 24px; border: 1px solid var(--border); background: white; color: var(--accent); font-weight: 700; }
+.top button:hover { background: #eaf0e8; }
+.title { font-size: 15px; color: #526d61; }
+
+.loading { padding: 48px 16px; text-align: center; color: #526d61; }
+
+.stage { background: white; border: 1px solid var(--border); border-radius: 12px; padding: 12px; display: flex; justify-content: center; }
+.stage video { max-width: 960px; border-radius: 6px; }
+
+.segments { margin-top: 16px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.segmentsLabel { font-size: 13px; color: #526d61; margin-right: 4px; }
+.segment, .segmentActive { padding: 6px 14px; border-radius: 20px; border: 1px solid var(--border); background: white; color: var(--accent); font-weight: 600; font-size: 13px; cursor: pointer; }
+.segment:hover { background: #eaf0e8; }
+.segmentActive { background: var(--accent); color: white; border-color: var(--accent); }
+
+.legend { margin-top: 14px; font-size: 13px; color: #526d61; }

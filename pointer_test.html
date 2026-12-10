@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<title>ペン入力の確認</title>
+<style>
+  body { font-family: -apple-system, sans-serif; margin: 2rem; }
+  #box {
+    width: 100%; height: 320px; border: 3px dashed #888; border-radius: 8px;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 1.1rem; color: #666; touch-action: none; user-select: none;
+    background: #fafafa;
+  }
+  #box.active { border-color: #2a7; background: #eefcf3; }
+  table { border-collapse: collapse; margin-top: 1.5rem; font-size: 1rem; }
+  td, th { border: 1px solid #ccc; padding: 6px 14px; text-align: left; }
+  th { background: #f0f0f0; }
+  .big { font-size: 1.4rem; font-weight: bold; }
+  .ok { color: #187a3a; }
+  .ng { color: #c0392b; }
+</style>
+</head>
+<body>
+<h1>ペン入力の確認ページ(このアプリとは無関係の単体テスト)</h1>
+<p>下の枠内を、Wacomペンの<b>先端</b>と<b>消しゴム側</b>の両方でなぞってみてください。マウス・トラックパッドで動かした場合との違いも見られます。</p>
+<div id="box">ここでペンを動かす / クリックする</div>
+<table>
+  <tr><th>項目</th><th>値</th></tr>
+  <tr><td>pointerType</td><td id="pointerType" class="big">-</td></tr>
+  <tr><td>pressure(筆圧)</td><td id="pressure" class="big">-</td></tr>
+  <tr><td>button(押された瞬間のボタン)</td><td id="button">-</td></tr>
+  <tr><td>buttons(押されている間のビット)</td><td id="buttons">-</td></tr>
+  <tr><td>消しゴム側と判定されているか</td><td id="eraser" class="big">-</td></tr>
+  <tr><td>観測したpressureの種類の数</td><td id="variety">0</td></tr>
+</table>
+<p id="verdict"></p>
+<script>
+  const box = document.getElementById('box')
+  const seen = new Set()
+  function show(e) {
+    document.getElementById('pointerType').textContent = e.pointerType
+    document.getElementById('pressure').textContent = e.pressure
+    document.getElementById('button').textContent = e.button
+    document.getElementById('buttons').textContent = e.buttons + ' (2進数: ' + e.buttons.toString(2).padStart(6,'0') + ')'
+    const eraser = e.button === 5 || (e.buttons & 32) !== 0
+    const eraserCell = document.getElementById('eraser')
+    eraserCell.textContent = eraser ? 'はい(消しゴム側)' : 'いいえ(先端)'
+    eraserCell.className = 'big ' + (eraser ? 'ok' : '')
+    seen.add(e.pressure)
+    document.getElementById('variety').textContent = seen.size
+    const ptCell = document.getElementById('pointerType')
+    ptCell.className = 'big ' + (e.pointerType === 'pen' ? 'ok' : 'ng')
+    const verdict = document.getElementById('verdict')
+    if (e.pointerType === 'pen' && seen.size > 1) {
+      verdict.innerHTML = '<span class="ok">✓ ペンとして正しく認識され、筆圧も複数の値が観測されています。</span>'
+    } else if (e.pointerType !== 'pen') {
+      verdict.innerHTML = '<span class="ng">✗ pointerTypeが pen になっていません。ブラウザ/OS/ドライバー側の問題です。</span>'
+    } else if (seen.size <= 1) {
+      verdict.innerHTML = '<span class="ng">pointerTypeはpenですが、筆圧の値が1種類しか観測されていません(筆圧を変えて試してください)。</span>'
+    }
+  }
+  box.addEventListener('pointerdown', e => { box.classList.add('active'); show(e) })
+  box.addEventListener('pointermove', e => { if (e.buttons) show(e) })
+  box.addEventListener('pointerup', e => { box.classList.remove('active'); show(e) })
+</script>
+</body>
+</html>

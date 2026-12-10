@@ -1,0 +1,18 @@
+{
+  "init": {
+    "min_pen_width": 1,
+    "max_pen_width": 3,
+    "min_eraser_width": 30,
+    "max_eraser_width": 200,
+    "max_page": 3,
+    "max_question_number": 10,
+    "mode": "test"
+  },
+  "user": {
+    "active_tool": "pen",
+    "pen_width": 1.25,
+    "eraser_width": 100,
+    "eraser_size": "medium",
+    "answer_sheet_background": "grid"
+  }
+}

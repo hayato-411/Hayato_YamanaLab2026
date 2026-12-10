@@ -1,0 +1,410 @@
+.tutorial {
+    font-family: 'Yu Gothic', sans-serif;
+    font-weight: 500;
+    width: 100%;
+    height: 100%;
+}
+
+.tutorial .all_wrapper {
+    width: 1200px;
+    height: 100%;
+    margin: 0 auto;
+    display: flex;
+}
+
+.tutorial nav {
+    width: 350px;
+    height: 100%;
+    background-color: #F2F2F2;
+}
+
+.tutorial main {
+    width: 850px;
+    height: 100%;
+    margin: 0 auto;
+    padding: 100px 50px;
+    overflow-y: scroll;
+}
+
+.tutorial main::-webkit-scrollbar{
+    width: 10px;
+}
+
+.tutorial main::-webkit-scrollbar-track{
+    background-color: var(--color-gray);
+}
+
+.tutorial main::-webkit-scrollbar-thumb{
+    background-color: #777777;
+    border-radius: 5px;
+}
+
+.tutorial label.control input[type=checkbox] {
+    position: absolute;
+    z-index: -1;
+    opacity: 0;
+    box-sizing: border-box;
+    padding: 0;
+}
+
+.control {
+    display: inline-block;
+    position: relative;
+    padding-left: 30px;
+    margin-bottom: 15px;
+    cursor: pointer;
+}
+
+.control_indicator {
+    position: absolute;
+    top: 2px;
+    left: 0;
+    height: 20px;
+    width: 20px;
+    background: #e6e6e6;
+}
+
+.control_indicator:after {
+    content: "";
+    left: 8px;
+    top: 4px;
+    width: 3px;
+    height: 8px;
+    border: solid #fff;
+    border-width: 0 2px 2px 0;
+    transform: rotate(45deg);
+    display: none;
+    position: absolute;
+}
+
+.control input:checked ~ .control_indicator {
+    background: #D4A378;
+}
+
+.control input:checked ~ .control_indicator:after {
+    display: block;
+}
+
+.tutorial img {
+    max-width: 750px;
+}
+
+.tutorial p {
+    margin-bottom: 1.5rem;
+}
+
+.tutorial ul {
+    margin-left: 1rem;
+    margin-bottom: 1.5rem;
+}
+
+.tutorial li {
+    list-style-type: initial;
+}
+
+.tutorial .sub_list {
+    margin: .3rem 0 0 .5rem;
+}
+
+.tutorial .sub_list li {
+    list-style-type: none;
+}
+
+.tutorial nav ol {
+    margin: 50px 0 0;
+}
+
+.tutorial nav li {
+    list-style-type: none;
+    border-left: 8px solid #DEDEDE;
+    padding: 1rem 2rem;
+    position: relative;
+}
+
+.tutorial nav li.active {
+    border-left: 8px solid rgba(132, 120, 212);
+    background-color: white;
+    font-weight: bold;
+}
+
+.tutorial nav li::before,
+.tutorial nav li:first-of-type::after{
+    content: "";
+    display: inline-block;
+    position: absolute;
+    bottom: -2px;
+    left: -8px;
+    height: 2px;
+    width: calc(100% + 8px);
+    background-color: white;
+    z-index: 10;
+    margin-bottom: 2px;
+}
+
+.tutorial nav li:first-of-type::after {
+    top: -2px;
+}
+
+.tutorial nav li span {
+    font-size: .8rem;
+}
+
+.tutorial nav li h3 {
+    font-size: 1rem;
+    font-weight: normal;
+}
+
+.tutorial nav li.active h3 {
+    font-weight: bold;
+}
+
+.tutorial .button_wrapper {
+    text-align: end;
+    margin-top: 100px;
+}
+
+.tutorial button.next {
+    background-color: rgba(132, 120, 212);
+    width: 4rem;
+    height: 2rem;
+    border-radius: 5px;
+    color: white;
+    transition: .2s;
+}
+
+.tutorial button.next:hover {
+    box-shadow: 0px 3px 6px 0px rgba(0,0,0,0.15);
+}
+
+.tutorial button.nextyet {
+    background-color: rgb(156, 156, 156);
+    width: 4rem;
+    height: 2rem;
+    border-radius: 5px;
+    color: white;
+    transition: .2s;
+    cursor: default;
+}
+
+.tutorial p.staff {
+    font-weight: bold;
+    color: red;
+}
+
+/***** 1 *****/
+
+p.input_subject_number {
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    gap: 1rem;
+    margin: 4rem 0;
+}
+
+p.input_subject_number input {
+    border: 1px solid var(--color-font);
+    border-radius: 5px;
+    width: 8rem;
+    text-align: center;
+}
+
+/***** 2 *****/
+
+body.pointerleave .cursor {
+    display: none;
+}
+
+body.pointerenter .cursor {
+    display: block;
+}
+
+.tutorial canvas {
+    border: 1px solid var(--color-font);
+}
+
+/***** 3 *****/
+
+.tutorial .button_wrapper_center {
+    text-align: center;
+    margin: 3rem 0;
+}
+
+.tutorial .button_wrapper_center.row {
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    gap: 16px;
+    flex-wrap: wrap;
+}
+
+.tutorial button.orange {
+    background-color: #D4A378;
+    height: 2rem;
+    padding: .2rem 1rem;
+    border-radius: 5px;
+    color: white;
+    transition: .2s;
+}
+
+.tutorial button.orange:hover {
+    box-shadow: 0px 3px 6px 0px rgba(0,0,0,0.15);
+}
+
+/***** 4-2 *****/
+
+.tutorial .question_tile {
+    --color-correct: #38D843;
+    --color-wrong: #F85050;
+}
+
+.tutorial .question_tile:not(:first-of-type) {
+    margin-top: 40px;
+}
+
+.tutorial .question_tile img {
+    margin: 20px 0 10px;
+}
+
+.tutorial .question_tile input {
+    appearance: auto;
+    margin-right: 10px;
+}
+
+.tutorial .question_tile label {
+    display: block;
+}
+
+.tutorial .question_tile label[data-correct] {
+    color: var(--color-correct);
+    position: relative;
+}
+
+.tutorial .question_tile label[data-correct] input:checked::before {
+    content: "";
+    display: block;
+    width: 15px;
+    height: 15px;
+    border: 2px solid var(--color-correct);
+    border-radius: 100%;
+    position: absolute;
+    top: 50%;
+    left: -28px;
+    transform: translate(0, -50%) rotate(-45deg);
+}
+
+.tutorial .question_tile label[data-wrong] {
+    color: var(--color-wrong);
+    position: relative;
+}
+
+.tutorial .question_tile label[data-wrong]::before,
+.tutorial .question_tile label[data-wrong]::after {
+    content: "";
+    display: block;
+    width: 3px;
+    height: 20px;
+    background-color: var(--color-wrong);
+    position: absolute;
+    top: 50%;
+    left: -20px;
+    transform: translate(0, -50%) rotate(-45deg);
+}
+
+.tutorial .question_tile label[data-wrong]::after {
+    transform: translate(0, -50%) rotate(45deg);
+}
+
+.tutorial .question_tile .question {
+    font-weight: bold;
+}
+
+.tutorial .question_tile .choice_list {
+    margin: 10px 0;
+}
+
+.tutorial .question_tile .answer {
+    background: #F2F2F2;
+    padding: 20px 50px;
+    margin: 20px -50px;
+    display: none;
+}
+
+.tutorial .question_tile .answer.active {
+    display: block;
+}
+
+.tutorial .question_tile .answer p {
+    margin-bottom: 1rem;
+}
+
+.tutorial .question_tile .answer p:first-of-type {
+    font-weight: bold;
+}
+
+/***** 6 *****/
+
+.tutorial h2 {
+    margin: 3rem 0 2rem;
+    padding: .5rem 1.5rem;
+    background: rgba(132, 120, 212);
+    color: white;
+}
+
+.tutorial main h3 {
+    margin: 1rem 0;
+}
+
+.tutorial img {
+    margin-bottom: 1.5rem;
+}
+
+.tutorial table {
+    font-size: 14px;
+    margin-top: 20px;
+}
+
+.tutorial tr {
+    position: relative;
+}
+
+.tutorial tr::before {
+    content: "";
+    display: inline-block;
+    width: 100%;
+    height: 1px;
+    position: absolute;
+    bottom: 0;
+    left: 0;
+    background-color: var(--color-font);
+}
+
+.tutorial td,
+.tutorial th {
+    padding: .5rem .5rem;
+}
+
+.tutorial td:first-of-type {
+    width: 10rem;
+}
+/* Instruction pages share the same colors, spacing and controls as the survey. */
+.tutorial { background: #faf9f3; min-height: 100vh; line-height: 1.85; }
+.tutorial .all_wrapper { width: min(1440px, 100%); min-height: 100vh; }
+.tutorial nav { width: 280px; flex: 0 0 280px; min-height: 100vh; background: #eff2eb; }
+.tutorial nav ol { margin: 28px 0 0; }
+.tutorial nav li { padding: 16px 24px; border-left: 4px solid transparent; }
+.tutorial nav li::before, .tutorial nav li:first-of-type::after { display: none; }
+.tutorial nav li.active { border-color: #315f4f; background: #fff; color: #173e34; }
+.tutorial nav li span { color: #6c8175; font-size: 12px; letter-spacing: .08em; }
+.tutorial main { flex: 1; min-width: 0; width: auto; height: 100vh; padding: 48px clamp(24px, 4vw, 64px) 64px; }
+.tutorial main > p:first-child { font-size: 22px; font-weight: 700; }
+.tutorial main p, .tutorial main li, .tutorial main td, .tutorial main th { font-size: 18px; }
+.tutorial img { max-width: 100%; }
+.tutorial button.next, .tutorial button.orange, .tutorial button.nextyet { border: 1px solid var(--border); border-radius: 30px; min-height: 46px; height: auto; width: auto; padding: 10px 28px; background: #315f4f; color: white; font-weight: 700; }
+.tutorial button.nextyet { background: #8c9c90; }
+.tutorial button:hover { box-shadow: none; filter: brightness(.95); }
+.tutorial .button_wrapper { margin-top: 42px; }
+.tutorial h2 { color: #173e34; background: #eaf0e8; border-radius: 12px; padding: 14px 22px; }
+.tutorial p.staff { color: #8f5334; }
+.tutorial .control input:checked ~ .control_indicator { background: #315f4f; }
+p.input_subject_number input { background: #fff; border: 1px solid var(--border); border-radius: 10px; min-height: 44px; }
+@media (max-width: 800px) { .tutorial nav { width: 170px; flex-basis: 170px; } .tutorial nav li { padding: 12px; } .tutorial nav li h3 { font-size: 13px; } .tutorial main { padding: 28px 20px 56px; } }
