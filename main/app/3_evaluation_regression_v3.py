@@ -28,6 +28,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--data-dir', default=os.path.join(ROOT, 'data'))
     parser.add_argument('--output-dir', default=os.path.join(ROOT, 'main', 'app', 'output'))
+    parser.add_argument('--auc-threshold', type=float, default=5,
+                        help='AUCで「高」とみなす点数の下限(2値分類と同じ既定5点)')
     args = parser.parse_args()
     os.makedirs(args.output_dir, exist_ok=True)
 
@@ -39,7 +41,7 @@ def main():
         for model in C.MODELS:
             for fs, feats in C.FEATURE_SETS.items():
                 q = C.louo_regress(df, feats, target, model)
-                row = C.regression_row(q, target)
+                row = C.regression_row(q, target, auc_label=(q[target] >= args.auc_threshold).astype(int))
                 C.print_row(model, fs, row, 'reg')
                 tables[model].append({'target': target, 'feature_set': fs, 'evaluation': C.EVALUATION, **row})
                 q = q.rename(columns={target: 'y'})

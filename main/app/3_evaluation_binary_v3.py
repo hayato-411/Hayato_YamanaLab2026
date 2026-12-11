@@ -41,7 +41,7 @@ def main():
         for model in C.MODELS:
             for fs, feats in C.FEATURE_SETS.items():
                 q = C.louo_classify(df, feats, model)
-                row = C.classification_row(q, 'y', 'pred', 'baseline')
+                row = C.classification_row(q, 'y', 'pred', 'baseline', score_col='prob')
                 C.print_row(model, fs, row, 'clf')
                 tables[model].append({'target': target, 'feature_set': fs, 'evaluation': C.EVALUATION, **row})
                 q.insert(0, 'feature_set', fs)

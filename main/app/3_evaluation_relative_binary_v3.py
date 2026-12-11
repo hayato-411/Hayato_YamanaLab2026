@@ -64,7 +64,7 @@ def main():
                 q['y'] = (q['rel_actual'] >= 0).astype(int)
                 q['pred_class'] = (q['rel_pred'] >= 0).astype(int)
                 q['majority'] = int(q['y'].mean() >= 0.5)
-                row = C.classification_row(q, 'y', 'pred_class', 'majority')
+                row = C.classification_row(q, 'y', 'pred_class', 'majority', score_col='rel_pred')
                 row['excluded_zero_std'] = excluded
                 C.print_row(model, fs, row, 'clf')
                 tables[model].append({'target': target, 'feature_set': fs, 'evaluation': C.EVALUATION, **row})

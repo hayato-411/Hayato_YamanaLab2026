@@ -58,7 +58,7 @@ def main():
         for model in C.MODELS:
             for fs, feats in C.FEATURE_SETS.items():
                 q = C.louo_regress(d, feats, col, model)
-                row = C.regression_row(q, col)
+                row = C.regression_row(q, col, auc_label=(q[col] >= 0).astype(int))
                 row['excluded_zero_std'] = excluded
                 C.print_row(model, fs, row, 'reg')
                 tables[model].append({'target': target, 'feature_set': fs, 'evaluation': C.EVALUATION, **row})

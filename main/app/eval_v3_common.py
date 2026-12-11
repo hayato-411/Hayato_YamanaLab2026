@@ -136,8 +136,49 @@ def cluster_bootstrap_diff(user: pd.Series, a: np.ndarray, b: np.ndarray, n_boot
     return diff, lo, hi, min(max(p, 1 / n_boot), 1.0)
 
 
-def classification_row(q: pd.DataFrame, y_col: str, pred_col: str, base_col: str) -> dict:
-    """正解率・マクロF1と、基準との正解率の差のブートストラップ検定。"""
+def cluster_bootstrap_auc(user: pd.Series, y: np.ndarray, score: np.ndarray, n_boot: int = N_BOOT, seed: int = 0):
+    """AUC と、被験者単位のクラスタ・ブートストラップによる95%CI・「AUC=0.5」に対する両側p値。
+    リサンプルは cluster_bootstrap_diff と同じ乱数(seed)で作るので、正解率の検定と同じ被験者の組を使う。
+    重み付きのMann-Whitney統計量(同点は0.5)で、各リサンプルのAUCをまとめて計算する。"""
+    y = np.asarray(y).astype(int)
+    score = np.asarray(score, dtype=float)
+    if len(np.unique(y)) < 2:
+        return (np.nan,) * 4
+    users, user_idx = np.unique(user.to_numpy(), return_inverse=True)
+    levels, level_idx = np.unique(score, return_inverse=True)
+
+    def auc_from_row_weights(wr: np.ndarray) -> np.ndarray:   # wr: (B, n)
+        k = len(levels)
+        pos = np.zeros((wr.shape[0], k))
+        neg = np.zeros((wr.shape[0], k))
+        for lvl_w, mask in ((pos, y == 1), (neg, y == 0)):
+            np.add.at(lvl_w.T, level_idx[mask], wr[:, mask].T)
+        below = np.cumsum(neg, axis=1) - neg
+        num = (pos * (below + 0.5 * neg)).sum(axis=1)
+        return num / (pos.sum(axis=1) * neg.sum(axis=1))
+
+    auc = float(auc_from_row_weights(np.ones((1, len(y))))[0])
+    rng = np.random.default_rng(seed)
+    idx = rng.integers(0, len(users), size=(n_boot, len(users)))
+    w = np.zeros((n_boot, len(users)))
+    np.add.at(w, (np.repeat(np.arange(n_boot), len(users)), idx.ravel()), 1)
+    with np.errstate(invalid='ignore', divide='ignore'):
+        aucs = auc_from_row_weights(w[:, user_idx])
+    aucs = aucs[~np.isnan(aucs)]   # 片方のクラスしか選ばれなかったリサンプルは除く
+    lo, hi = np.percentile(aucs, [2.5, 97.5])
+    p = 2 * min((aucs <= 0.5).mean(), (aucs >= 0.5).mean())
+    return auc, lo, hi, min(max(p, 1 / len(aucs)), 1.0)
+
+
+def auc_fields(user: pd.Series, y, score) -> dict:
+    auc, lo, hi, p = cluster_bootstrap_auc(user, y, score)
+    return {'auc': auc, 'auc_ci_low': lo, 'auc_ci_high': hi, 'auc_p_vs_0.5': p,
+            'auc_significant': _sig_label(lo - 0.5, hi - 0.5) if not np.isnan(auc) else ''}
+
+
+def classification_row(q: pd.DataFrame, y_col: str, pred_col: str, base_col: str, score_col: str) -> dict:
+    """正解率・マクロF1と、基準との正解率の差のブートストラップ検定。
+    あわせて、score_col(「高」らしさの連続値)を使ったAUCと、AUC=0.5に対する検定を出す。"""
     from sklearn.metrics import f1_score
     from stats_utils import wilson_interval
 
@@ -152,6 +193,7 @@ def classification_row(q: pd.DataFrame, y_col: str, pred_col: str, base_col: str
         'baseline_acc': float((y == b).mean()),
         'acc_diff': diff, 'diff_ci_low': dlo, 'diff_ci_high': dhi, 'p_bootstrap': pval,
         'significant': _sig_label(dlo, dhi),
+        **auc_fields(q['user'], y, q[score_col]),
     }
 
 
@@ -163,7 +205,9 @@ def _sig_label(lo: float, hi: float) -> str:
     return '差なし'
 
 
-def regression_row(q: pd.DataFrame, target: str) -> dict:
+def regression_row(q: pd.DataFrame, target: str, auc_label: pd.Series) -> dict:
+    """MAE・RMSE・R2と、基準とのMAEの差のブートストラップ検定。
+    あわせて、予測値(pred)で auc_label(0/1、「高」=1)をどれだけ並べ分けられるかのAUCを出す。"""
     from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
 
     y = q[target]
@@ -178,6 +222,8 @@ def regression_row(q: pd.DataFrame, target: str) -> dict:
         'baseline_mae': mean_absolute_error(y, q['baseline']),
         'mae_improvement': diff, 'diff_ci_low': dlo, 'diff_ci_high': dhi, 'p_bootstrap': pval,
         'significant': _sig_label(dlo, dhi),
+        'auc_high_questions': int(np.asarray(auc_label).sum()),
+        **auc_fields(q['user'], auc_label, q['pred']),
     }
 
 
@@ -201,8 +247,13 @@ def print_row(model: str, fs: str, row: dict, kind: str):
     if kind == 'clf':
         print(f'  [{model:7s}] {fs:8s}: 正解率 {row["acc"]:.1%} (基準 {row["baseline_acc"]:.1%}, '
               f'差 {row["acc_diff"]*100:+.1f}pt, p={row["p_bootstrap"]:.3f}, {row["significant"]}) '
-              f'マクロF1 {row["macro_f1"]:.3f}')
+              f'マクロF1 {row["macro_f1"]:.3f} | ' + _auc_text(row))
     else:
         print(f'  [{model:7s}] {fs:8s}: MAE {row["mae"]:.3f} (基準 {row["baseline_mae"]:.3f}, '
               f'改善 {row["mae_improvement"]:+.3f}, p={row["p_bootstrap"]:.3f}, {row["significant"]}) '
-              f'R2 {row["r2"]:.3f}')
+              f'R2 {row["r2"]:.3f} | ' + _auc_text(row))
+
+
+def _auc_text(row: dict) -> str:
+    return (f'AUC {row["auc"]:.3f} (95%CI {row["auc_ci_low"]:.3f}〜{row["auc_ci_high"]:.3f}, '
+            f'p={row["auc_p_vs_0.5"]:.3f}, {row["auc_significant"]})')
