@@ -75,13 +75,19 @@ def _std_mean_max(values) -> List[float]:
 
 
 def load_stroke(path: str, t0_ms: float) -> pd.DataFrame:
-    """ストロークJSONを読み、開始時刻からの秒数 t を付ける。
+    """ストロークJSONを読み、開始時刻からの秒数 t と、画面(ビューポート)座標 sx・sy を付ける。
+
+    x・y はキャンバス(計算欄・解答欄)ごとの座標なので、欄をまたぐ距離や速度には sx・sy を使う。
+    ペンを離したときに pointerup ではなく pointercancel が届くことが多いため、どちらもペンを離した
+    イベント(pointerup)として扱う。
 
     pressure・canvasId も残す(旧データ形式の再現(legacy_features_as_old.py)で使う。
     通常のストローク特徴量(stroke_features)は type, x, y, t, tool しか使わない)。
     """
     with open(path, 'r', encoding='utf-8') as f:
-        df = pd.DataFrame(json.load(f))
+        raw = json.load(f)
+    df = pd.DataFrame(raw)
+    df.loc[df['type'] == 'pointercancel', 'type'] = 'pointerup'
     df = df[df['type'].isin(POINTER_TYPES + ('hover',))].copy()
     df['t'] = (df['time'] - t0_ms) / 1000
     if 'tool' not in df:
@@ -90,7 +96,29 @@ def load_stroke(path: str, t0_ms: float) -> pd.DataFrame:
         df['pressure'] = np.nan
     if 'canvasId' not in df:
         df['canvasId'] = None
-    return df.sort_values('t', kind='stable').reset_index(drop=True)
+    df = df.sort_values('t', kind='stable').reset_index(drop=True)
+    return _add_screen_coords(df, raw)
+
+
+def _add_screen_coords(df: pd.DataFrame, raw: list) -> pd.DataFrame:
+    """キャンバス内の座標に、キャンバスの画面上の位置を足して sx・sy を作る。
+
+    位置は pointerdown に付く canvasRect を使う(次の pointerdown まで同じ値。最初の pointerdown より
+    前の hover には最初の値)。pointerdown が一度も無いキャンバスは 'layout' イベントの領域を使う。
+    """
+    for axis in ('x', 'y'):
+        origin = pd.Series(np.nan, index=df.index)
+        if 'canvasRect' in df:
+            origin = df['canvasRect'].map(lambda r: r[axis] if isinstance(r, dict) else np.nan).astype(float)
+        origin = origin.groupby(df['canvasId']).transform(lambda s: s.ffill().bfill())
+        for cid in df.loc[origin.isna(), 'canvasId'].unique():
+            rects = [e['regions'].get(f'canvas{cid}') for e in raw if e.get('type') == 'layout' and e.get('regions')]
+            rects = [r for r in rects if r]   # 描画前で大きさが1x1でも、位置は正しい
+            if not rects:
+                raise ValueError(f'キャンバス{cid}の画面上の位置が記録されていません')
+            origin[(df['canvasId'] == cid) & origin.isna()] = rects[-1][axis]
+        df['s' + axis] = df[axis] + origin
+    return df
 
 
 def load_gaze(path: str, t0_ms: float) -> pd.DataFrame:
@@ -120,7 +148,7 @@ def stroke_features(events: pd.DataFrame, start: float, end: float) -> Dict[str,
     """[start, end) 秒のストローク特徴量。ストロークが無い窓は0で埋める(何も描かない時間も情報になる)。"""
     length = end - start
     w = events[(events['t'] >= start) & (events['t'] < end)]
-    rows = w[['type', 'x', 'y', 't']].values
+    rows = w[['type', 'sx', 'sy', 't']].values
 
     v: List[float] = []
     pauses: List[float] = []

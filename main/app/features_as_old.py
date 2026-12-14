@@ -192,7 +192,7 @@ def pen_features_old(events: pd.DataFrame, start: float, end: float) -> Dict[str
     """
     length = end - start
     w = events[(events['t'] >= start) & (events['t'] < end)]
-    rows = w[['type', 'x', 'y', 't', 'pressure', 'tool', 'canvasId']].values
+    rows = w[['type', 'sx', 'sy', 't', 'pressure', 'tool', 'canvasId']].values   # 欄をまたぐので画面座標
 
     v, pv, vandt, jumps = [], [], [], []
     pen_down = False
