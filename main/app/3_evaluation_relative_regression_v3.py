@@ -25,7 +25,7 @@ import pandas as pd
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import eval_v3_common as C  # noqa: E402
-from features_v2 import FEATURES, TARGETS, target_label  # noqa: E402
+from features_v2 import TARGETS, target_label  # noqa: E402
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
 
@@ -40,10 +40,16 @@ def relative_score(score: pd.Series, user: pd.Series, mode: str) -> pd.Series:
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--mode', choices=['meandiff', 'zscore'], required=True)
+    parser.add_argument('--features', choices=['64', '70'], default='70',
+                        help='64=features_v2.pyのみ、70=手書き特徴量(features_hw.py)6個を含む(既定)')
     parser.add_argument('--data-dir', default=os.path.join(ROOT, 'data'))
     parser.add_argument('--output-dir', default=os.path.join(ROOT, 'main', 'app', 'output'))
     args = parser.parse_args()
-    os.makedirs(args.output_dir, exist_ok=True)
+    n_features = int(args.features)
+    feature_sets = C.feature_sets_for(n_features)
+    FEATURES = C.features_for(n_features)
+    out_dir = os.path.join(args.output_dir, f'{n_features}features')
+    os.makedirs(out_dir, exist_ok=True)
 
     df = C.load_standardized(args.data_dir)
     tables = {m: [] for m in C.MODELS}
@@ -56,9 +62,9 @@ def main():
         print(f'--- {target_label(target)} [{args.mode}] 相対値 {d[col].min():.2f}〜{d[col].max():.2f}' +
               (f'、標準偏差0のため除外 {excluded}問({df.loc[df[col].isna(), "user"].nunique()}人)' if excluded else ''))
         for model in C.MODELS:
-            for fs, feats in C.FEATURE_SETS.items():
-                q = C.louo_regress(d, feats, col, model)
-                row = C.regression_row(q, col, auc_label=(q[col] >= 0).astype(int))
+            for fs, feats in feature_sets.items():
+                q = C.louo_regress(d, feats, col, model, same_person_mode='zero')
+                row = C.regression_row(q, col)
                 row['excluded_zero_std'] = excluded
                 C.print_row(model, fs, row, 'reg')
                 tables[model].append({'target': target, 'feature_set': fs, 'evaluation': C.EVALUATION, **row})
@@ -71,10 +77,10 @@ def main():
             m, imp = C.fit_importance(d, FEATURES, d[col], model, 'reg')
             importances[model][target] = imp
             joblib.dump({'model': m, 'features': FEATURES, 'standardized_by_user': True, 'label': args.mode},
-                        os.path.join(args.output_dir, f'{model.lower()}_v3_{args.mode}_regression_{target}.joblib'))
+                        os.path.join(out_dir, f'{model.lower()}_v3_{args.mode}_regression_{target}.joblib'))
         print()
 
-    path = os.path.join(args.output_dir, f'evaluation_v3_{args.mode}_regression.xlsx')
+    path = os.path.join(out_dir, f'evaluation_v3_{args.mode}_regression.xlsx')
     C.write_excel(path, {m: pd.DataFrame(t) for m, t in tables.items()}, pd.concat(preds),
                   {m: pd.DataFrame(v) for m, v in importances.items()})
     print(f'出力: {path}')

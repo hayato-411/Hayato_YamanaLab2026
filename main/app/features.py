@@ -29,12 +29,16 @@ import pandas as pd
 
 # 視線座標(0〜1)を画面上のピクセルに直す。Tobiiの表示領域を 1920x1080 と仮定する。
 SCREEN_W, SCREEN_H = 1920, 1080
-# サッケードとみなす視線速度(px/s)。1920px幅を約53°として、I-VTでよく使う約30°/sに近い値。
-SACCADE_SPEED = 1000
+# まばたき・固視・サッケードの条件は、宮﨑ら「眼球運動を用いた解答戦略有無の判定」(DEIM 2023)に合わせる。
+# サッケードとみなす視線速度は 30°/s 以上(I-VT)。px/s への換算には、画面幅 1920px が視角約53°に
+# 当たると仮定する(実験の画面サイズと視距離を実測した場合は SCREEN_WIDTH_DEG を直す)。
+SCREEN_WIDTH_DEG = 53.0
+SACCADE_DEG_PER_SEC = 30.0
+SACCADE_SPEED = SACCADE_DEG_PER_SEC * SCREEN_W / SCREEN_WIDTH_DEG   # 約1087 px/s
 # 視線サンプルの間隔(約16.7ms)より十分大きい間隔は、連続とみなさない。
 MAX_GAP = 0.075
-BLINK_RANGE = (0.05, 0.5)   # NaNが続いた時間がこの範囲ならまばたき(秒)
-MIN_FIXATION = 0.1          # これ未満の停留は数えない(秒)
+BLINK_RANGE = (0.075, 0.425)   # 有効サンプルの間隔がこの範囲(下限以上・上限未満)ならまばたき(秒)
+MIN_FIXATION = 0.2          # これ未満の停留は数えない(秒)
 
 STROKE_FEATURES = [
     'v_std', 'v_mean', 'v_max',             # ペン速度(px/s)
@@ -224,7 +228,9 @@ def _gaze_kinematics(w: pd.DataFrame, x_col: str = 'x', y_col: str = 'y') -> Opt
         return None
     dt = float(np.median(np.diff(w['t'].values)))
     valid = w[x_col].notna().values
-    blinks = [d for d in _runs(~valid, w['t'].values, dt) if BLINK_RANGE[0] <= d <= BLINK_RANGE[1]]
+    # まばたき: 隣り合う有効サンプルの時間間隔(欠損した行がNaNでも、行ごと無くても同じように測れる)
+    intervals = np.diff(w['t'].values[valid])
+    blinks = [float(d) for d in intervals if BLINK_RANGE[0] <= d < BLINK_RANGE[1]]
 
     g = w[valid]
     if len(g) < 3:
@@ -257,7 +263,7 @@ def gaze_features(gaze: pd.DataFrame, start: float, end: float) -> Dict[str, flo
     f['gaze_v_p90'] = float(np.percentile(speed, 90))
     f['gaze_x_std'], f['gaze_y_std'] = float(g['x'].std()), float(g['y'].std())
 
-    fast = speed > SACCADE_SPEED
+    fast = speed >= SACCADE_SPEED
     f['sac_rate'] = len(_runs(fast, t_speed, k['dt'])) / length
     fixations = [d for d in _runs(~fast, t_speed, k['dt']) if d >= MIN_FIXATION]
     f['fix_mean'] = float(np.mean(fixations)) if fixations else 0.0

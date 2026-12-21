@@ -33,8 +33,8 @@ import pandas as pd
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from features import (  # noqa: E402
-    BLINK_RANGE, MAX_GAP, SACCADE_SPEED, _drop_outliers, _gaze_kinematics, _runs, _std_mean_max,
-    load_gaze, load_stroke, make_windows,
+    BLINK_RANGE, MAX_GAP, MIN_FIXATION, SACCADE_SPEED, SCREEN_H, SCREEN_W, _drop_outliers, _gaze_kinematics, _runs,
+    _std_mean_max, load_gaze, load_stroke, make_windows,
 )
 from legacy_features import ALL_COLUMNS  # noqa: E402
 
@@ -46,7 +46,6 @@ ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
 # 記録の有無を見て自動的にそうする)。
 UNAVAILABLE: List[str] = []
 
-MIN_FIXATION = 0.2   # 旧スクリプトの fix_duration フィルタ(0.2秒未満は数えない)と同じ
 PUPIL_VAR_MAX_GAP = 0.032   # modifyData.py の l_p_var 計算と同じ、瞳孔拡張速度を計算する上限間隔(秒)
 
 
@@ -102,7 +101,7 @@ def gaze_features_old(gaze: pd.DataFrame, start: float, end: float) -> Dict[str,
         return f
     f['l_var_sd'], f['l_var_ave'], f['l_var_max'] = _std_mean_max(speed)
 
-    fast = speed > SACCADE_SPEED
+    fast = speed >= SACCADE_SPEED
     sac_durations = _runs(fast, t_speed, k['dt'])
     if sac_durations:
         f['sac_num'] = len(sac_durations) / length
@@ -161,7 +160,15 @@ def classify_aoi(x: float, y: float, regions: dict) -> str:
 
 
 def aoi_features(gaze01: pd.DataFrame, layout_events: List[dict], start: float, end: float) -> Dict[str, float]:
-    """[start, end) 秒の視線が、a/q/d のどの領域にあった時間の割合か('layout'イベントが無ければ全て0.0)。"""
+    """[start, end) 秒の視線が、a/q/d のどの領域にあった時間の割合か('layout'イベントが無ければ全て0.0)。
+
+    Tobiiの正規化座標(nx, ny)は物理ディスプレイ(SCREEN_W x SCREEN_H、1920x1080)基準。実験は
+    Chromeのウィンドウ最大化表示(完全フルスクリーンではない)で行っており、'layout'イベントが記録した
+    viewport(window.innerWidth/innerHeight)はタブ・アドレスバーなどのブラウザUIの高さの分だけ
+    画面より低い(実測で958px/902px、1080pxに対して約120〜178px不足)。ブラウザUIは常に画面上端に
+    あるため、その高さをオフセットとして引いてからviewport座標に直す。オフセットより上(ブラウザUIに
+    かかる部分)の視線はAOI判定の対象外として数えない(分母にも入れない)。
+    """
     f = {'aoi_a': 0.0, 'aoi_q': 0.0, 'aoi_d': 0.0}
     if not layout_events:
         return f
@@ -178,10 +185,16 @@ def aoi_features(gaze01: pd.DataFrame, layout_events: List[dict], start: float, 
         if t < layout['t']:
             continue   # 最初の'layout'イベントより前は、まだ領域の位置が分からないため判定しない
         vw = layout['viewport']
-        x, y = nx * vw['width'], ny * vw['height']
+        offset_x, offset_y = max(0.0, SCREEN_W - vw['width']), max(0.0, SCREEN_H - vw['height'])
+        phys_x, phys_y = nx * SCREEN_W, ny * SCREEN_H
+        if phys_x < offset_x or phys_y < offset_y:
+            continue   # ブラウザUI(タブ・アドレスバー等)にかかる視線。AOI判定の対象外
+        x, y = phys_x - offset_x, phys_y - offset_y
         counts[classify_aoi(x, y, layout['regions'])] += 1
 
-    total = len(w)
+    total = sum(counts.values())   # 判定対象外にしたサンプル(layoutイベント前・ブラウザUI上)は含めない
+    if total == 0:
+        return f
     f['aoi_a'], f['aoi_q'], f['aoi_d'] = counts['a'] / total, counts['q'] / total, counts['d'] / total
     return f
 
@@ -204,7 +217,9 @@ def pen_features_old(events: pd.DataFrame, start: float, end: float) -> Dict[str
             vandt.append([0, 0])
             if pre_coords is not None:
                 jumps.append(math.hypot(pre_coords[0] - x, pre_coords[1] - y))
-        if pen_down:
+        elif pen_down:
+            # pointerdown自身の行はここで計算しない(rows[i-1]が前のストローク・hoverなど
+            # 無関係な行になり、v・pv・a に筆記と無関係な値が混ざるため)。
             _ptyp, px, py, pt, pp, _pt2, _pc = rows[i - 1]
             if t != pt:
                 velo = math.hypot(x - px, y - py) / (t - pt)

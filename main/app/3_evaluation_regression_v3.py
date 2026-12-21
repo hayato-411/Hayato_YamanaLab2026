@@ -19,19 +19,23 @@ import pandas as pd
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import eval_v3_common as C  # noqa: E402
-from features_v2 import FEATURES, TARGETS, target_label  # noqa: E402
+from features_v2 import TARGETS, target_label  # noqa: E402
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('--features', choices=['64', '70'], default='70',
+                        help='64=features_v2.pyのみ、70=手書き特徴量(features_hw.py)6個を含む(既定)')
     parser.add_argument('--data-dir', default=os.path.join(ROOT, 'data'))
     parser.add_argument('--output-dir', default=os.path.join(ROOT, 'main', 'app', 'output'))
-    parser.add_argument('--auc-threshold', type=float, default=5,
-                        help='AUCで「高」とみなす点数の下限(2値分類と同じ既定5点)')
     args = parser.parse_args()
-    os.makedirs(args.output_dir, exist_ok=True)
+    n_features = int(args.features)
+    feature_sets = C.feature_sets_for(n_features)
+    FEATURES = C.features_for(n_features)
+    out_dir = os.path.join(args.output_dir, f'{n_features}features')
+    os.makedirs(out_dir, exist_ok=True)
 
     df = C.load_standardized(args.data_dir)
     tables = {m: [] for m in C.MODELS}
@@ -39,9 +43,9 @@ def main():
     for target in TARGETS:
         print(f'--- {target_label(target)} ({df[target].min():.1f}〜{df[target].max():.1f}点)')
         for model in C.MODELS:
-            for fs, feats in C.FEATURE_SETS.items():
+            for fs, feats in feature_sets.items():
                 q = C.louo_regress(df, feats, target, model)
-                row = C.regression_row(q, target, auc_label=(q[target] >= args.auc_threshold).astype(int))
+                row = C.regression_row(q, target)
                 C.print_row(model, fs, row, 'reg')
                 tables[model].append({'target': target, 'feature_set': fs, 'evaluation': C.EVALUATION, **row})
                 q = q.rename(columns={target: 'y'})
@@ -52,10 +56,10 @@ def main():
             m, imp = C.fit_importance(df, FEATURES, df[target], model, 'reg')
             importances[model][target] = imp
             joblib.dump({'model': m, 'features': FEATURES, 'standardized_by_user': True},
-                        os.path.join(args.output_dir, f'{model.lower()}_v3_regression_{target}.joblib'))
+                        os.path.join(out_dir, f'{model.lower()}_v3_regression_{target}.joblib'))
         print()
 
-    path = os.path.join(args.output_dir, 'evaluation_v3_regression.xlsx')
+    path = os.path.join(out_dir, 'evaluation_v3_regression.xlsx')
     C.write_excel(path, {m: pd.DataFrame(t) for m, t in tables.items()}, pd.concat(preds),
                   {m: pd.DataFrame(v) for m, v in importances.items()})
     print(f'出力: {path}')
