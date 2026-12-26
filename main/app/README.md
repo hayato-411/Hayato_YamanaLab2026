@@ -186,16 +186,16 @@ train_legacy.py・train.py・train_3class.py・train_full.py で既に評価済�
 ### 評価(第3版、v3)
 
 64特徴量を使い、認知負荷(ICL/ECL/GCL/ME)を次の4通りで評価する。共通処理は
-[eval_v3_common.py](eval_v3_common.py)にまとめてある。
+[eval_v3_common.py](score_prediction/eval_v3_common.py)にまとめてある。
 
 - [3_evaluation_binary_v3.py](3_evaluation_binary_v3.py): 平均点が5点以上を「高」、未満を「低」とする2値分類。
   基準は学習側の多数派。
-- [3_evaluation_regression_v3.py](3_evaluation_regression_v3.py): 点数そのものを回帰で予測する。
+- [3_evaluation_regression_v3.py](score_prediction/3_evaluation_regression_v3.py): 点数そのものを回帰で予測する。
   基準は学習データの平均点。評価指標はMAE。
-- [3_evaluation_relative_binary_v3.py](3_evaluation_relative_binary_v3.py): 被験者内で相対化した2値分類。
+- [3_evaluation_relative_binary_v3.py](score_prediction/3_evaluation_relative_binary_v3.py): 被験者内で相対化した2値分類。
   回帰の予測値と実際の点数を、`--mode zscore`なら被験者ごとにz-score化、`--mode meandiff`なら
   被験者自身の平均点との差にして、0以上を「高」とする。基準は全体の多数派。
-- [3_evaluation_relative_regression_v3.py](3_evaluation_relative_regression_v3.py): 被験者内で相対化した
+- [3_evaluation_relative_regression_v3.py](score_prediction/3_evaluation_relative_regression_v3.py): 被験者内で相対化した
   点数(`--mode meandiff`なら被験者自身の平均点との差、`--mode zscore`なら被験者ごとのz-score)を、
   直接回帰で予測する。基準は学習データの相対値の平均(実質0)。評価指標はMAE。
 
@@ -213,16 +213,16 @@ train_legacy.py・train.py・train_3class.py・train_full.py で既に評価済�
 ```bash
 .venv-ml/bin/python main/app/features_v2.py                  # 特徴量だけを確認する場合(features_v2.csvを出力)
 .venv-ml/bin/python main/app/3_evaluation_binary_v3.py
-.venv-ml/bin/python main/app/3_evaluation_regression_v3.py
-.venv-ml/bin/python main/app/3_evaluation_relative_binary_v3.py --mode zscore
-.venv-ml/bin/python main/app/3_evaluation_relative_binary_v3.py --mode meandiff
-.venv-ml/bin/python main/app/3_evaluation_relative_regression_v3.py --mode meandiff
-.venv-ml/bin/python main/app/3_evaluation_relative_regression_v3.py --mode zscore
+.venv-ml/bin/python main/app/score_prediction/3_evaluation_regression_v3.py
+.venv-ml/bin/python main/app/score_prediction/3_evaluation_relative_binary_v3.py --mode zscore
+.venv-ml/bin/python main/app/score_prediction/3_evaluation_relative_binary_v3.py --mode meandiff
+.venv-ml/bin/python main/app/score_prediction/3_evaluation_relative_regression_v3.py --mode meandiff
+.venv-ml/bin/python main/app/score_prediction/3_evaluation_relative_regression_v3.py --mode zscore
 ```
 
-出力は`output/evaluation_v3_{binary,regression,zscore_binary,meandiff_binary,meandiff_regression,zscore_regression}.xlsx`
+出力は`score_prediction/output/<特徴量数>features/evaluation_v3_{binary,regression,zscore_binary,meandiff_binary,meandiff_regression,zscore_regression}.xlsx`
 (シート: `結果_RF`・`結果_XGBoost`・`question_predictions`・`importance_RF`・`importance_XGBoost`)と、
-全データで学習したモデル`output/{rf,xgboost}_v3_*.joblib`(「両方」の特徴量、標準化済みの入力を前提)。
+全データで学習したモデル同じフォルダの`{rf,xgboost}_v3_*.joblib`(「両方」の特徴量、標準化済みの入力を前提)。
 XGBoostを使うには、.venv-mlに`xgboost`、Macでは`brew install libomp`が必要。
 
 **筆圧について**: `testapp/util/drawing.ts`は元から`event.pressure`(ブラウザのPointer
@@ -231,3 +231,17 @@ Events APIが返す、0〜1の連続値)をそのまま記録しており、コ�
 筆圧非対応のペン)がブラウザに連続値を渡していなかったため(README-Mac.mdに記載のWacom
 筆圧ドライバー未導入と同じ原因)。アプリ側の修正は不要で、筆圧を連続値で取得するには、
 記録時に筆圧対応のペン・ドライバーを使う必要がある。
+
+## フォルダ構成
+
+- `score_prediction/`: アンケートの点数を回帰・分類で予測する評価のコードと出力。
+- `pairwise/`: 本人内ペアワイズ学習の評価のコードと出力。
+    - `4_evaluation_behavior.py`: 行動のみ(ペア正解率、一致・逆転ペア、本人内スコア差)。
+    - `4_evaluation_mean_behavior.py`: 問題の平均+行動(ペア正解率、本人内スコア差)。
+    - `pairwise_common.py`: 上の2つの共通部分。`4_sensitivity_pairwise.py`: 感度分析。
+- このフォルダ直下: 両方で使う特徴量の抽出コードなど。
+
+```bash
+.venv-ml/bin/python main/app/pairwise/4_evaluation_behavior.py
+.venv-ml/bin/python main/app/pairwise/4_evaluation_mean_behavior.py
+```
