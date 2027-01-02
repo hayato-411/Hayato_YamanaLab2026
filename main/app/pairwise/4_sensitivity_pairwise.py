@@ -50,18 +50,19 @@ def make_fit(spec):
         return fit
 
     def fit(X, Z):
-        U, _, F = X.shape
+        F = X.shape[-1]
+        ok = ~np.isnan(Z)   # 除外した問題は学習に使わない
         if spec.get('label') == 'dense':
-            lab = np.vstack([rankdata(z, method='dense') - 1 for z in Z])
+            lab = np.concatenate([rankdata(z[o], method='dense') - 1 for z, o in zip(Z, ok)])
         elif spec.get('label') == 'zint':
-            lab = np.floor(Z - Z.min())
+            lab = np.floor(Z[ok] - Z[ok].min())
         else:
-            lab = np.vstack([rankdata(z, method='min') - 1 for z in Z])
+            lab = np.concatenate([rankdata(z[o], method='min') - 1 for z, o in zip(Z, ok)])
         m = XGBRanker(objective='rank:pairwise', n_estimators=spec.get('n', 200), max_depth=spec.get('depth', 3),
                       learning_rate=0.05, tree_method='hist', lambdarank_pair_method='mean',
                       lambdarank_num_pair_per_sample=10, random_state=spec.get('seed', 0), n_jobs=1,
                       subsample=spec.get('sub', 1.0), colsample_bytree=spec.get('sub', 1.0))
-        m.fit(X.reshape(-1, F), lab.astype(int).reshape(-1), qid=np.repeat(np.arange(U), 10))
+        m.fit(X[ok], lab.astype(int), qid=np.repeat(np.arange(len(X)), ok.sum(1)))
         return lambda Xn: m.predict(Xn.reshape(-1, F)).reshape(Xn.shape[:-1])
     return fit
 
@@ -69,13 +70,14 @@ def make_fit(spec):
 def fold(u, target, name, spec, users, Xs, Y, ORD):
     T = np.array([i for i in range(len(users)) if i != u])
     Yt, Xt, n_t = Y[target][T], Xs[T], len(T)
-    base = Yt.mean(0)
-    Z = Yt - (Yt.sum(0) - Yt) / (n_t - 1)
+    base = np.nanmean(Yt, 0)
+    Z = Yt - M.loo_mean(Yt)
     if spec.get('noq'):
         # 問題の平均の代わりに、全問まとめた平均を引く
         flat = Xt.reshape(-1, Xt.shape[-1])
-        mean, sd = flat.mean(0), np.where(flat.std(0, ddof=1) > 0, flat.std(0, ddof=1), np.inf)
-        Xc, Xte = (np.clip((v - mean) / sd, -M.CLIP_Z, M.CLIP_Z) for v in (Xt, Xs[u]))
+        mean, sd = np.nanmean(flat, 0), np.nanstd(flat, axis=0, ddof=1)
+        sd = np.where(sd > 0, sd, np.inf)
+        Xc, Xte = (np.nan_to_num(np.clip((v - mean) / sd, -M.CLIP_Z, M.CLIP_Z)) for v in (Xt, Xs[u]))
     else:
         Xc, Xte = M.center_and_scale(Xt, Xs[u])
     g = M.center_front(make_fit(spec)(Xc, Z)(Xte), ORD[u])
@@ -110,7 +112,7 @@ def main():
         条件数=('ペア正解率(B)', 'size'), 最小=('ペア正解率(B)', 'min'), 中央値=('ペア正解率(B)', 'median'), 最大=('ペア正解率(B)', 'max'),
         有意に高い条件数=('判定', lambda v: int((v == '0.5より有意に高い').sum()))).reset_index()
     summ['有意に高い条件の割合'] = summ['有意に高い条件数'] / summ['条件数']
-    path = os.path.join(APP, 'output', 'evaluation_pairwise_behavior.xlsx')
+    path = os.path.join(M.OUT_DIR, 'evaluation_pairwise_behavior.xlsx')
     with pd.ExcelWriter(path, engine='openpyxl', mode='a', if_sheet_exists='replace') as xw:
         for nm, d in [('感度分析', sens), ('感度分析まとめ', summ)]:
             d.to_excel(xw, sheet_name=nm, index=False)

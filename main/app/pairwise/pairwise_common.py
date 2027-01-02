@@ -10,11 +10,13 @@ import os
 import re
 import sys
 import warnings
+import zlib
 
 import numpy as np
 import pandas as pd
 from joblib import Parallel, delayed
-from scipy.stats import rankdata
+from scipy.sparse.csgraph import connected_components
+from scipy.stats import binomtest, rankdata, spearmanr
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.linear_model import LogisticRegression
 from xgboost import XGBRanker
@@ -33,8 +35,9 @@ MODELS = ['線形', 'XGBoost', 'RF']
 FRONT, CLIP_Z, N_FOLD_C, LINEAR_C, N_BOOT = 5, 5.0, 7, 0.05, 10000
 OUT_DIR = os.path.join(HERE, 'output')
 PI, PJ = np.triu_indices(10, 1)
+EXCLUDED_ORDER = 99   # 除外した問題の「解いた順」
 TOL = 1e-9
-STD_NOTE = '訓練用の人の同じ問題の平均を引き、訓練用の人の標準偏差で割る(±5)。本人の他の問題は使わない。'
+STD_NOTE = '訓練用の人の同じ問題の平均を引き、訓練用の人の標準偏差で割る(±5)。本人の他の問題は使わない。有効データ率50%未満の問題は除外。'
 
 
 def load_dataset(data_dir=os.path.join(ROOT, 'data')):
@@ -54,20 +57,32 @@ def load_dataset(data_dir=os.path.join(ROOT, 'data')):
                 b = json.load(open(os.path.join(bdir, name), encoding='utf-8'))
                 if b.get('start') is not None:
                     st.append({'user': str(b.get('userNumber', d)), 'q': int(m.group(1)), 'start': b['start']})
+    # 有効データ率50%未満で除外された問題は、特徴量と評定をNaNにした行にする(ペアには使わない)
+    grid = pd.MultiIndex.from_product([sorted(df['user'].unique()), range(1, 11)], names=['user', 'q']).to_frame(index=False)
+    n_used = len(df)
+    df = grid.merge(df, on=['user', 'q'], how='left', validate='one_to_one')
     df = df.merge(pd.DataFrame(st), on=['user', 'q'], how='left', validate='one_to_one')
-    assert len(df) == len(raw) and df['start'].notna().all()
+    assert n_used == len(raw) and df['start'].notna().all()
     df = df.sort_values(['user', 'q']).reset_index(drop=True)
+    df['valid'] = df['group'].notna()
     df['order'] = df.groupby('user')['start'].rank(method='first').astype(int)
-    assert (df.groupby('user')['q'].nunique() == 10).all() and len(FEATURES) == 70
+    df.loc[~df['valid'], 'order'] = EXCLUDED_ORDER   # 前半5問の中心化などに入らないようにする
+    assert len(FEATURES) == 70
     return df
+
+
+def loo_mean(A):
+    """各要素について、その人(軸0)を除いた平均。NaN(除外した問題)は平均に入れない。"""
+    m = ~np.isnan(A)
+    return (np.where(m, A, 0.0).sum(0) - np.where(m, A, 0.0)) / (m.sum(0) - m)
 
 
 def center_and_scale(Xt, Xu):
     """問題の平均を引き、訓練用の人の標準偏差で割って±CLIP_Zで打ち切る。テストする人の統計は使わない。
     Xt: 訓練用の人の特徴量(人, 10問, F)。Xu: テストする人の特徴量(10問, F)。
     訓練用の人には、その人を除く問題の平均を使う。標準偏差は全員・全問をまとめて特徴量ごとに1つ。"""
-    mean = Xt.mean(0)
-    sd = (Xt - mean).reshape(-1, Xt.shape[-1]).std(0, ddof=1)
+    mean = np.nanmean(Xt, 0)
+    sd = np.nanstd((Xt - mean).reshape(-1, Xt.shape[-1]), axis=0, ddof=1)
 
     def scale(v):
         with np.errstate(divide='ignore', invalid='ignore'):
@@ -75,7 +90,7 @@ def center_and_scale(Xt, Xu):
         z[~np.isfinite(z)] = 0.0
         return np.clip(z, -CLIP_Z, CLIP_Z)
 
-    return scale(Xt - (Xt.sum(0) - Xt) / (len(Xt) - 1)), scale(Xu - mean)
+    return scale(Xt - loo_mean(Xt)), scale(Xu - mean)   # 除外した問題の行は0(学習にはzがNaNなので使われない)
 
 
 def fit_linear(X, Z):
@@ -91,11 +106,12 @@ def fit_linear(X, Z):
 
 
 def fit_xgb(X, Z):
-    U, _, F = X.shape
-    lab = np.vstack([rankdata(z, method='min') - 1 for z in Z]).astype(int).reshape(-1)
+    F = X.shape[-1]
+    ok = ~np.isnan(Z)
+    lab = np.concatenate([rankdata(z[o], method='min') - 1 for z, o in zip(Z, ok)]).astype(int)
     m = XGBRanker(objective='rank:pairwise', n_estimators=200, max_depth=3, learning_rate=0.05, tree_method='hist',
                   lambdarank_pair_method='mean', lambdarank_num_pair_per_sample=10, random_state=0, n_jobs=1)
-    m.fit(X.reshape(-1, F), lab, qid=np.repeat(np.arange(U), 10))
+    m.fit(X[ok], lab, qid=np.repeat(np.arange(len(X)), ok.sum(1)))
     fn = lambda Xn: m.predict(Xn.reshape(-1, F)).reshape(Xn.shape[:-1])
     fn.model = m
     return fn, m.feature_importances_
@@ -135,8 +151,25 @@ def center_front(g, order):
     return g - (g * m).sum(-1, keepdims=True) / m.sum(-1, keepdims=True)
 
 
-N_PERM = 20     # 置換重要度の、特徴量1つあたりのシャッフル回数
+N_PERM = 20     # 置換重要度の、特徴量グループ1つあたりのシャッフル回数
 PERM_SEED = 0
+RHO_GROUP = 0.9  # |Spearman相関|がこれ以上の特徴量は、置換重要度で同じグループにする
+
+
+def feature_groups(Xs):
+    """相関の強い特徴量のグループ(特徴量の番号の配列のリスト)。
+    問題の平均を引いて標準化した全員の特徴量で|Spearman ρ|を求め、ρ≥RHO_GROUPでつながる特徴量を1つにまとめる。
+    評定は使わない。置換重要度の集計だけに使い、学習と予測は70特徴量のまま。"""
+    X = center_and_scale(Xs, Xs[0])[0].reshape(-1, Xs.shape[-1])
+    X = X[~np.isnan(Xs).all(-1).reshape(-1)]            # 除外した問題の行は使わない
+    rho = np.nan_to_num(np.abs(spearmanr(X).statistic))  # 値が一定の特徴量はどこともつなげない
+    _, lab = connected_components(rho >= RHO_GROUP, directed=False)
+    groups = [np.flatnonzero(lab == k) for k in range(lab.max() + 1)]
+    return sorted(groups, key=lambda g: g[0])
+
+
+def group_name(members):
+    return ' + '.join(FEATURES[i] for i in members)
 
 
 def predict(fn, Xn, order):
@@ -149,12 +182,25 @@ def predict(fn, Xn, order):
     return g, g[..., :, None] - g[..., None, :]
 
 
-def run_fold(u, target, model, users, Xs, Y, ORD, need_c=True, need_perm=True):
+def scale_c(model, G, S_pairs, Z):
+    """係数c。除外した問題(zがNaN)と、それを含むペアは使わない。"""
+    ok = ~np.isnan(Z)
+    if model == 'RF':   # ペアのスコアを、zの差へ直接当てはめる
+        dz = Z[:, PI] - Z[:, PJ]
+        S_pairs = np.where(np.isnan(dz), 0.0, S_pairs)
+        num, den = (S_pairs * np.nan_to_num(dz)).sum(), (S_pairs ** 2).sum()
+    else:
+        G = np.where(ok, G, 0.0)
+        num, den = (G * np.nan_to_num(Z - np.nanmean(Z, 1, keepdims=True))).sum(), (G ** 2).sum()
+    return max(float(num / max(den, 1e-12)), 0.0)
+
+
+def run_fold(u, target, model, users, Xs, Y, ORD, need_c=True, need_perm=True, groups=None):
     n = len(users)
     T = np.array([i for i in range(n) if i != u])
     Yt, Xt, n_t = Y[target][T], Xs[T], len(T)
-    base = Yt.mean(0)
-    Z = Yt - (Yt.sum(0) - Yt) / (n_t - 1)                # 訓練用の人の z(その人を除く問題の平均)
+    base = np.nanmean(Yt, 0)
+    Z = Yt - loo_mean(Yt)                                # 訓練用の人の z(その人を除く問題の平均)
     Xc, Xu = center_and_scale(Xt, Xs[u])
     ORDt = ORD[T]
     c = 0.0   # 行動のみの評価では使わない
@@ -167,38 +213,37 @@ def run_fold(u, target, model, users, Xs, Y, ORD, need_c=True, need_perm=True):
             fn, _ = FIT[model](Xc[grp != f], Z[grp != f])
             G[grp == f], S = predict(fn, Xc[grp == f], ORDt[grp == f])
             P[grp == f] = S[..., PI, PJ]
-        if model == 'RF':   # ペアのスコアを、zの差へ直接当てはめる
-            num, den = (P * (Z[:, PI] - Z[:, PJ])).sum(), (P ** 2).sum()
-        else:
-            num, den = (G * (Z - Z.mean(1, keepdims=True))).sum(), (G ** 2).sum()
-        c = max(float(num / max(den, 1e-12)), 0.0)
+        c = scale_c(model, G, P, Z)
     fn, imp = FIT[model](Xc, Z)
     od, y = ORD[u], Y[target][u]
     g, S = predict(fn, Xu, od)
     d = pd.DataFrame({'target': target, 'model': model, 'user': users[u], 'q': np.arange(1, 11), 'order': od, 'y': y,
                       'base': base, 'g': g, 'c': c})
+    d.loc[od == EXCLUDED_ORDER, 'g'] = np.nan
     d['_s'] = list(S)   # ペアのスコア(行 = 問題iと各問題jの比較)
     imp_d = pd.DataFrame({'target': target, 'model': model, 'user': users[u], 'feature': FEATURES, 'importance': imp})
-    perm_d = permutation_importance(target, model, users[u], fn, Xu, base, y, od) if need_perm else None
+    perm_d = permutation_importance(target, model, users[u], fn, Xu, base, y, od, groups) if need_perm else None
     return d, imp_d, perm_d
 
 
-def permutation_importance(target, model, user, fn, Xu, base, y, od):
-    """本人の10問のうち、特徴量を1つだけシャッフルしてB(行動のみ)スコアのペア正解率が
+def permutation_importance(target, model, user, fn, Xu, base, y, od, groups):
+    """本人の10問のうち、特徴量グループを1つだけ(グループ内は同じ並べ替えで)シャッフルしてB(行動のみ)スコアのペア正解率が
     どれだけ落ちるかを、全体・一致・逆転ペア別に求める(N_PERM回のシャッフルの平均)。"""
-    F = Xu.shape[-1]
+    F = len(groups)
     dA, dy = base[PI] - base[PJ], y[PI] - y[PJ]
     valid = np.abs(dy) > TOL
     cls = np.where(np.abs(dA) <= TOL, '平均が同じ', np.where(np.sign(dy) * np.sign(dA) > 0, '一致', '逆転'))
     correct_base = np.sign(predict(fn, Xu, od)[1][PI, PJ]) == np.sign(dy)
 
-    rng = np.random.default_rng(PERM_SEED + hash((target, model, user)) % (2 ** 31))
-    perm_idx = np.argsort(rng.random((F, N_PERM, 10)), axis=-1)        # (F,n_perm,10): 0〜9のランダムな並べ替え
-    Xp = np.tile(Xu, (F, N_PERM, 1, 1))                                 # (F,n_perm,10,F)
-    for fi in range(F):
-        Xp[fi, :, :, fi] = Xu[perm_idx[fi], fi]
-    Sp = predict(fn, Xp, od)[1]                                         # (F,n_perm,10,10)
-    correct_perm = np.sign(Sp[..., PI, PJ]) == np.sign(dy)[None, None, :]   # (F,n_perm,45)
+    rng = np.random.default_rng(PERM_SEED + zlib.crc32(f'{target}|{model}|{user}'.encode()))
+    used = np.flatnonzero(~np.isnan(y))
+    perm_idx = np.tile(np.arange(10), (F, N_PERM, 1))                   # (グループ数,n_perm,10): 使う問題の中での並べ替え
+    perm_idx[..., used] = used[np.argsort(rng.random((F, N_PERM, len(used))), axis=-1)]
+    Xp = np.tile(Xu, (F, N_PERM, 1, 1))                                 # (グループ数,n_perm,10,特徴量)
+    for gi, members in enumerate(groups):
+        Xp[gi][:, :, members] = Xu[perm_idx[gi]][:, :, members]
+    Sp = predict(fn, Xp, od)[1]                                         # (グループ数,n_perm,10,10)
+    correct_perm = np.sign(Sp[..., PI, PJ]) == np.sign(dy)[None, None, :]   # (グループ数,n_perm,45)
 
     rows = []
     for cl in ['全体', '一致', '逆転']:
@@ -209,7 +254,7 @@ def permutation_importance(target, model, user, fn, Xu, base, y, od):
         perm_acc = correct_perm[:, :, m_].mean(axis=(1, 2))
         for fi in range(F):
             rows.append({'target': target, 'model': model, 'user': user, 'cls': cl,
-                         'feature': FEATURES[fi], 'drop': base_acc - perm_acc[fi]})
+                         'feature': group_name(groups[fi]), 'size': len(groups[fi]), 'drop': base_acc - perm_acc[fi]})
     return pd.DataFrame(rows)
 
 
@@ -223,6 +268,7 @@ def build_pairs(res):
                                  'dy': y[PI] - y[PJ], 'dA': b[PI] - b[PJ], 'dB': s,
                                  'dC': (b[PI] - b[PJ]) + c * s}))
     p = pd.concat(out, ignore_index=True)
+    p = p[p['dy'].notna()].reset_index(drop=True)   # 除外した問題を含むペアは使わない
     p['dz'] = p['dy'] - p['dA']
     sg = np.sign(p['dy']) * np.sign(p['dA'])
     p['cls'] = np.where(np.abs(p['dA']) <= TOL, '平均が同じ', np.where(sg > 0, '一致', np.where(sg < 0, '逆転', '')))
@@ -277,6 +323,28 @@ def sig(lo, hi):
     return '0.5より有意に高い' if lo > .5 else ('0.5より有意に低い' if hi < .5 else '差なし')
 
 
+def person_stats(boot, cnt, base_cnt=None):
+    """人ごとの正解率の平均と、基準を上回った人の割合。該当ペアがない人は除く。
+    基準はbase_cnt(問題の平均のみの人ごとの正解数)があればその人の値、なければ偶然の0.5。"""
+    c = cnt[cnt['n'] > 0]
+    acc = c['c'] / c['n']
+    base = 0.5 if base_cnt is None else base_cnt.loc[c.index, 'c'] / base_cnt.loc[c.index, 'n']
+    d = acc - base
+    n = len(acc)
+    nan = (np.nan, np.nan, np.nan, 0)
+    m, lo, hi, _ = boot.mean(acc) if n else nan
+    above, below = int((d > TOL).sum()), int((d < -TOL).sum())
+    out = {'人ごと平均正解率': m, '人ごと平均_95%CI下限': lo, '人ごと平均_95%CI上限': hi,
+           '人ごと_標準偏差': acc.std(), '人ごと_中央値': acc.median(), '対象人数': n}
+    if base_cnt is not None:
+        dm, dlo, dhi, _ = boot.mean(d) if n else nan
+        out.update({'基準の人ごと平均': base.mean(), '人ごと差の平均': dm, '人ごと差_95%CI下限': dlo, '人ごと差_95%CI上限': dhi})
+    out.update({'基準を上回った人数': above, '基準と同じ人数': n - above - below, '基準を下回った人数': below,
+                '基準を上回った人の割合': above / n if n else np.nan,
+                '符号検定p': binomtest(above, above + below).pvalue if above + below else np.nan})
+    return out
+
+
 def importance_sheet(imp_all):
     """モデルがネイティブに持つ特徴量重要度(線形=|係数|、XGBoost/RF=feature_importances_)を、
     LOUOの43人分の最終モデルで平均したもの。"""
@@ -287,12 +355,12 @@ def importance_sheet(imp_all):
 
 
 def permutation_sheet(perm_all, boot):
-    """特徴量を1つシャッフルしたときのB(行動のみ)ペア正解率の低下量(=重要度)を、
+    """特徴量グループを1つシャッフルしたときのB(行動のみ)ペア正解率の低下量(=重要度)を、
     人を単位としたブートストラップで集計したもの。全体・一致・逆転ペア別。"""
     rows = []
     for (t, m, cl, feat), grp in perm_all.groupby(['target', 'model', 'cls', 'feature'], sort=False):
         mean, lo, hi, n = boot.mean(grp.set_index('user')['drop'])
-        rows.append({'目標': t, 'モデル': m, 'ペアの種類': cl, '特徴量': feat,
+        rows.append({'目標': t, 'モデル': m, 'ペアの種類': cl, '特徴量': feat, '特徴量の数': int(grp['size'].iloc[0]),
                       '正解率の低下(重要度)': mean, '95%CI下限': lo, '95%CI上限': hi, '人数': n})
     s = pd.DataFrame(rows)
     return s.sort_values(['目標', 'モデル', 'ペアの種類', '正解率の低下(重要度)'],
@@ -373,8 +441,9 @@ def run_all(need_c, need_perm, limit=None):
     Xs = df[FEATURES].to_numpy(float).reshape(U, 10, -1)
     Y = {t: df[t].to_numpy(float).reshape(U, 10) for t in TARGETS}
     ORD = df['order'].to_numpy().reshape(U, 10)
+    groups = feature_groups(Xs) if need_perm else None
     results = Parallel(n_jobs=-1, verbose=3)(
-        delayed(run_fold)(u, t, m, users, Xs, Y, ORD, need_c, need_perm)
+        delayed(run_fold)(u, t, m, users, Xs, Y, ORD, need_c, need_perm, groups)
         for t in TARGETS for m in MODELS for u in range(limit or U))
     res = pd.concat([r[0] for r in results], ignore_index=True)
     imp = pd.concat([r[1] for r in results], ignore_index=True)

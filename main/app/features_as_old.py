@@ -33,8 +33,8 @@ import pandas as pd
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from features import (  # noqa: E402
-    BLINK_RANGE, MAX_GAP, MIN_FIXATION, SACCADE_SPEED, SCREEN_H, SCREEN_W, _drop_outliers, _gaze_kinematics, _runs,
-    _std_mean_max, load_gaze, load_stroke, make_windows,
+    MAX_GAP, MIN_FIXATION, SACCADE_SPEED, SCREEN_H, SCREEN_W, _drop_outliers, _gaze_kinematics, _runs,
+    _std_mean_max, blink_valid_features, load_gaze, load_stroke, make_windows, valid_ratio, MIN_VALID_RATIO,
 )
 from legacy_features import ALL_COLUMNS  # noqa: E402
 
@@ -82,19 +82,19 @@ def gaze_features_old(gaze: pd.DataFrame, start: float, end: float) -> Dict[str,
         t = l_p_valid['t'].values
         p = l_p_valid['l_p'].values
         dt = np.diff(t)
-        ok = (dt > 0) & (dt <= PUPIL_VAR_MAX_GAP)
+        ok = (dt > 0) & (dt < PUPIL_VAR_MAX_GAP)
         l_p_var = np.abs(np.diff(p))[ok] / dt[ok]
         if len(l_p_var):
             f['l_p_var_sd'], f['l_p_var_ave'], f['l_p_var_max'] = _std_mean_max(l_p_var)
 
+    # まばたきは features.py と同じ定義(blink_num は回数、他は継続時間(ms))
+    bv = blink_valid_features(w, length)
+    f['blink_num'], f['blink_ave'] = bv['blink_count'], bv['blink_mean']
+    f['blink_sd'], f['blink_max'] = bv['blink_sd'], bv['blink_max']
+
     k = _gaze_kinematics(w)
     if k is None:
         return f
-    blink_durations = k['blinks']
-    if blink_durations:
-        f['blink_num'] = len(blink_durations) / length
-        f['blink_sd'], f['blink_ave'], _ = _std_mean_max(blink_durations)
-        f['blink_max'] = float(np.max(blink_durations))
 
     speed, t_speed = k['speed'], k['t_speed']
     if len(speed) == 0:
@@ -110,7 +110,7 @@ def gaze_features_old(gaze: pd.DataFrame, start: float, end: float) -> Dict[str,
 
     fix_durations = [d for d in _runs(~fast, t_speed, k['dt']) if d >= MIN_FIXATION]
     if fix_durations:
-        f['fix_num'] = len(fix_durations) / length
+        f['fix_num'] = float(len(fix_durations))   # 区間内の固視の回数
         f['fix_sd'], f['fix_ave'], _ = _std_mean_max(fix_durations)
         f['fix_max'] = float(np.max(fix_durations))
     return f
@@ -123,11 +123,8 @@ def load_gaze_normalized(path: str, t0_ms: float) -> pd.DataFrame:
     'layout'イベントが記録した実際のビューポートサイズに合わせて自前でピクセル化するため、
     こちらは正規化座標のまま返す。
     """
-    df = pd.read_csv(path)
-    out = pd.DataFrame({'t': df['timestamp'] - t0_ms / 1000})
-    out['nx'] = df[['left_x', 'right_x']].mean(axis=1, skipna=True)
-    out['ny'] = df[['left_y', 'right_y']].mean(axis=1, skipna=True)
-    return out.sort_values('t').reset_index(drop=True)
+    g = load_gaze(path, t0_ms)   # 欠損の扱いとまばたき前後の削除は、他の視線特徴量と同じ
+    return pd.DataFrame({'t': g['t'], 'nx': g['x'] / SCREEN_W, 'ny': g['y'] / SCREEN_H})
 
 
 def load_layout_events(stroke_path: str, t0_ms: float) -> List[dict]:
@@ -297,6 +294,8 @@ def extract_user_as_old(user_dir: str, window: float = 30, include_practice: boo
         gaze01 = load_gaze_normalized(gaze_path, basic['start'])
         layout_events = load_layout_events(stroke_path, basic['start'])
         duration = (basic['end'] - basic['start']) / 1000
+        if valid_ratio(gaze, 0.0, duration) < MIN_VALID_RATIO:
+            continue   # 有効データ率が50%未満の問題は除外
         user = str(basic.get('userNumber', os.path.basename(os.path.normpath(user_dir))))
 
         for i, (start, end) in enumerate(make_windows(duration, window)):

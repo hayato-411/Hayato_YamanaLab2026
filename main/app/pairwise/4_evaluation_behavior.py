@@ -16,9 +16,11 @@ OUT = os.path.join(P.OUT_DIR, 'evaluation_pairwise_behavior.xlsx')
 
 
 def row(boot, pairs, truth='dy'):
-    pt, lo, hi, pv, n = boot.ratio(P.counts(pairs, 'dB', truth))
+    cnt = P.counts(pairs, 'dB', truth)
+    pt, lo, hi, pv, n = boot.ratio(cnt)
     return {'ベースライン(偶然)': 0.5, '行動のみ': pt, '95%CI下限': lo, '95%CI上限': hi, 'ベースラインとの差': pt - 0.5,
-            'p値(0.5に対して)': pv, '判定': P.sig(lo, hi), '組数': n}
+            'p値(0.5に対して)': pv, '判定': P.sig(lo, hi), '組数': n,
+            **P.person_stats(boot, cnt)}
 
 
 def main(limit=None, out=OUT):
@@ -46,10 +48,17 @@ def main(limit=None, out=OUT):
         ('一致・逆転', '一致=本人の順が問題の平均の順と同じ向き、逆転=逆向き。'),
         ('本人内スコア差', '本人の2問の評定差で絞る。評定(正解)を見て絞るので、予測の前には使えない。'),
         ('検定', '人を単位としたブートストラップ10,000回。多重比較の補正なし(探索的)。'),
+        ('人ごとの指標', '1人ずつ正解率を出して平均。基準(0.5)を上回った人の割合と、同じ人を除く符号検定(両側)。'
+                   '該当ペアがない人は除く。'),
+        ('置換重要度', f'|Spearman相関|が{P.RHO_GROUP}以上の特徴量は1グループにして同時に並べ替える(グループは全員の特徴量から'
+                  '決め、評定は使わない)。学習と予測は70特徴量のまま。'),
     ], columns=['項目', '内容'])
     sheets = {'概要': over, 'ペア正解率_評定値': pd.DataFrame(acc_y), 'ペア正解率_問題補正後': pd.DataFrame(acc_z),
               '一致・逆転ペア': pd.DataFrame(cd), '本人内スコア差': pd.DataFrame(gap),
-              '置換重要度': P.permutation_sheet(perm, boot), '予測値明細': res.drop(columns='c'), 'RFのペア予測明細': rf_pairs}
+              '置換重要度': P.permutation_sheet(perm, boot),
+              '特徴量グループ': perm[perm['size'] > 1][['feature', 'size']].drop_duplicates()
+                          .rename(columns={'feature': 'グループ', 'size': '特徴量の数'}),
+              '予測値明細': res.drop(columns='c'), 'RFのペア予測明細': rf_pairs}
     P.write_excel(out, sheets, importance={'特徴量重要度': P.importance_sheet(imp)})
     print('->', out)
 

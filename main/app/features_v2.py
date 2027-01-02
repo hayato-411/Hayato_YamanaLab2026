@@ -45,7 +45,7 @@ ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
 _FROM_STROKE_FEATURES = ['v_std', 'v_mean', 'v_max', 't_std', 't_mean', 't_max', 'eraser_ratio',
                           'stroke_rate', 'pendown_ratio', 'hover_rate', 'path_rate']
 _FROM_GAZE_FEATURES = ['valid_ratio', 'sac_rate', 'fix_mean', 'fix_std',
-                        'gaze_x_std', 'gaze_y_std', 'blink_rate', 'blink_mean']
+                        'gaze_x_std', 'gaze_y_std', 'blink_count', 'blink_mean']
 # features_as_old.py の gaze_features_old()/pen_features_old()/aoi_features() から再利用する列
 # (l_var_*・l_r_diff_* は、この後で正しい定義に差し替える)
 _FROM_GAZE_FEATURES_OLD = ['sac_ave', 'sac_sd', 'sac_max', 'fix_num', 'fix_max', 'blink_sd', 'blink_max',
@@ -106,7 +106,7 @@ def _pupil(w: pd.DataFrame, col: str) -> Dict[str, float]:
     if len(valid) >= 2:
         t, p = valid['t'].values, valid[col].values
         dt = np.diff(t)
-        ok = (dt > 0) & (dt <= FAO.PUPIL_VAR_MAX_GAP)
+        ok = (dt > 0) & (dt < FAO.PUPIL_VAR_MAX_GAP)
         var = np.abs(np.diff(p))[ok] / dt[ok]
         if len(var):
             sd, ave, mx = F._std_mean_max(var)
@@ -171,6 +171,8 @@ def extract_user_v2(user_dir: str) -> pd.DataFrame:
         user = str(basic.get('userNumber', os.path.basename(os.path.normpath(user_dir))))
 
         start, end = 0.0, duration
+        if F.valid_ratio(gaze, start, end) < F.MIN_VALID_RATIO:
+            continue   # 有効データ率が50%未満の問題は除外
         stroke_f = F.stroke_features(events, start, end)
         gaze_f = F.gaze_features(gaze, start, end)
         pen_old = FAO.pen_features_old(events, start, end)

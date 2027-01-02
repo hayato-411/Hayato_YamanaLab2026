@@ -38,32 +38,29 @@ def main():
     Xs = df[P.FEATURES].to_numpy(float).reshape(n, 10, -1)
     ORD = df['order'].to_numpy().reshape(n, 10)
     Xc = P.center_and_scale(Xs, Xs[0])[0]
-    mean = Xs.mean(0)
-    sd = (Xs - mean).reshape(n * 10, -1).std(0, ddof=1)
+    mean = np.nanmean(Xs, 0)
+    sd = np.nanstd((Xs - mean).reshape(n * 10, -1), axis=0, ddof=1)
+    full = int(np.flatnonzero(~np.isnan(Xs).any((1, 2)))[0])   # 除外の無い人(再読み込みの確認用)
     grp = np.arange(n) % P.N_FOLD_C
     for t in P.TARGETS:
         Y = df[t].to_numpy(float).reshape(n, 10)
-        Z = Y - (Y.sum(0) - Y) / (n - 1)
+        Z = Y - P.loo_mean(Y)
         for name, fit in P.FIT.items():
             G, S_cv = np.zeros_like(Z), np.zeros((n, len(P.PI)))
             for f in range(P.N_FOLD_C):   # c は評価のときと同じく、学習に使っていない組のスコアで決める
                 fn, _ = fit(Xc[grp != f], Z[grp != f])
                 G[grp == f], S = P.predict(fn, Xc[grp == f], ORD[grp == f])
                 S_cv[grp == f] = S[..., P.PI, P.PJ]
-            if name == 'RF':
-                num, den = (S_cv * (Z[:, P.PI] - Z[:, P.PJ])).sum(), (S_cv ** 2).sum()
-            else:
-                num, den = (G * (Z - Z.mean(1, keepdims=True))).sum(), (G ** 2).sum()
             fn, _ = fit(Xc, Z)
             bundle = {'model_type': name, 'target': t, 'model': fn.model, 'features': P.FEATURES, 'problem_mean': mean,
-                      'sd': sd, 'clip': P.CLIP_Z, 'base_q': Y.mean(0), 'c': max(float(num / max(den, 1e-12)), 0.0),
+                      'sd': sd, 'clip': P.CLIP_Z, 'base_q': np.nanmean(Y, 0), 'c': P.scale_c(name, G, S_cv, Z),
                       'n_users': n}
             path = os.path.join(P.OUT_DIR, f'pairwise_{NAMES[name]}_{t}.joblib')
             joblib.dump(bundle, path, compress=3)
             # 読み込み直したモデルが、保存前と同じ予測になることを確かめる
-            X0 = Xs[0]
+            X0 = Xs[full]
             v = np.clip((X0 - mean) / np.where(sd > 0, sd, np.inf), -P.CLIP_Z, P.CLIP_Z)
-            S_mem = P.predict(fn, v, ORD[0])[1]
+            S_mem = P.predict(fn, v, ORD[full])[1]
             diff = np.abs(pair_scores(joblib.load(path), X0) - S_mem).max()
             assert diff < 1e-5, (path, diff)
             print(os.path.basename(path), 'c=%.3f' % bundle['c'], '再読み込みの差=%.1e' % diff, flush=True)

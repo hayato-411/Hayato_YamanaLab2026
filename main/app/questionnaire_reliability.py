@@ -1,8 +1,9 @@
 """認知的負荷アンケート(ICL/ECL/GCL/ME)の信頼性検証.
 
 questionnaire_summary.xlsx の Q1〜Q10 シートから設問ごとの生スコアを集約し、
-- Cronbach's alpha (サブスケールごと)
-- 確認的因子分析(CFA): ICL/ECL/GCL の3因子モデル (MEは単一項目のため対象外)
+- Cronbach's alpha (サブスケールごと。研究1と同様に、被験者を分析単位とするため解いた10問で集約してから算出)
+- 確認的因子分析(CFA): ICL/ECL/GCL の3因子モデルを、課題(Q1〜10)ごとに別々に当てはめる多群分析
+  (MEは単一項目のため対象外)。適合度は10課題分を合算し、「全課題を同時に扱う」場合の値として報告する。
 を算出して questionnaire_reliability.xlsx に出力する。
 """
 import sys
@@ -11,6 +12,7 @@ import numpy as np
 import openpyxl
 import pandas as pd
 import semopy
+from scipy.stats import chi2 as chi2_dist
 from semopy import calc_stats
 
 SOURCE_XLSX = 'questionnaire_summary.xlsx'
@@ -18,6 +20,11 @@ OUTPUT_XLSX = 'questionnaire_reliability.xlsx'
 Q_SHEETS = [f'Q{i}' for i in range(1, 11)]
 ID_HEADER = '被験者ID'
 DATE_HEADER = '記録日時'
+MODEL_DESC = """
+ICL =~ item1 + item2
+ECL =~ item3 + item4 + item5
+GCL =~ item6 + item7
+"""
 
 ITEM_COLUMNS = {
     'item1': 'ICL', 'item2': 'ICL',
@@ -61,6 +68,13 @@ def load_item_level_data(path):
             }})
         frames.append(pd.DataFrame.from_records(records))
     return pd.concat(frames, ignore_index=True)
+
+
+def aggregate_by_subject(df):
+    """各被験者の項目評定を、解いた10問すべてで平均する。信頼性係数(Cronbach's α)は被験者を
+    分析単位として算出するため(研究1と同様の集約)、これで「1人1行」(N=被験者数)にしてから使う。"""
+    items = [f'item{i}' for i in range(1, 9)]
+    return df.groupby('subject')[items].mean().reset_index()
 
 
 def cronbach_alpha(df, items):
@@ -133,69 +147,122 @@ def build_item_detail_table(df):
     return pd.DataFrame(rows)
 
 
-def run_cfa(df):
-    model_desc = """
-ICL =~ item1 + item2
-ECL =~ item3 + item4 + item5
-GCL =~ item6 + item7
-"""
-    model = semopy.Model(model_desc)
-    model.fit(df[['item1', 'item2', 'item3', 'item4', 'item5', 'item6', 'item7']])
-    stats = calc_stats(model)
-    estimates = model.inspect(std_est=True)
-    return model, stats, estimates
+def run_multigroup_cfa(df, group_col='question'):
+    """ICL/ECL/GCLの3因子モデルを、課題(Q1〜10)ごとに別々に当てはめる(配置不変モデル。
+    負荷量などは課題ごとに自由推定)。「全課題を同時に扱う」適合度は、この関数の結果を
+    pool_fit_statsで10課題分合算して求める。"""
+    groups = sorted(df[group_col].unique(), key=lambda g: int(g[1:]))
+    stats, estimates, n_obs = {}, {}, {}
+    item_cols = ['item1', 'item2', 'item3', 'item4', 'item5', 'item6', 'item7']
+    for g in groups:
+        gdf = df[df[group_col] == g]
+        model = semopy.Model(MODEL_DESC)
+        model.fit(gdf[item_cols])
+        stats[g] = calc_stats(model).iloc[0]
+        estimates[g] = model.inspect(std_est=True)
+        n_obs[g] = len(gdf)
+    return groups, stats, estimates, n_obs
 
 
-def build_cfa_loadings_table(estimates):
+def pool_fit_stats(groups, stats, n_obs):
+    """各課題で別々に当てはめたモデルのχ2・dfなどを合算し、「全課題を同時に扱う」場合の
+    適合度指標(配置不変モデル全体のχ2・df・p値・TLI・CFI・RMSEA・AIC)を計算する。"""
+    per_group = pd.DataFrame([{
+        '課題': g, 'N': n_obs[g], 'χ2': stats[g]['chi2'], 'df': stats[g]['DoF'],
+        'p値': stats[g]['chi2 p-value'], 'CFI': stats[g]['CFI'], 'TLI': stats[g]['TLI'],
+        'RMSEA': stats[g]['RMSEA'], 'AIC': stats[g]['AIC'],
+    } for g in groups])
+
+    chi2_sum = sum(stats[g]['chi2'] for g in groups)
+    dof_sum = sum(stats[g]['DoF'] for g in groups)
+    chi2_base_sum = sum(stats[g]['chi2 Baseline'] for g in groups)
+    dof_base_sum = sum(stats[g]['DoF Baseline'] for g in groups)
+    aic_sum = sum(stats[g]['AIC'] for g in groups)
+    n_minus_1_sum = sum(n_obs[g] - 1 for g in groups)
+
+    p_value = float(chi2_dist.sf(chi2_sum, dof_sum))
+    cfi = 1 - (chi2_sum - dof_sum) / (chi2_base_sum - dof_base_sum)
+    a, b = chi2_sum / dof_sum, chi2_base_sum / dof_base_sum
+    tli = (b - a) / (b - 1)
+    rmsea = 0.0 if chi2_sum < dof_sum else float(np.sqrt((chi2_sum / dof_sum - 1) / n_minus_1_sum))
+
+    overall = pd.DataFrame([
+        ('自由度(df)', dof_sum), ('χ2', chi2_sum), ('χ2 p値', p_value),
+        ('TLI', tli), ('CFI', cfi), ('RMSEA', rmsea), ('AIC', aic_sum),
+    ], columns=['指標', '値'])
+    return overall, per_group
+
+
+def build_cfa_loadings_table(groups, estimates):
     # semopy reports loadings as "item ~ factor" (op == '~'), i.e. lval=観測変数, rval=潜在変数.
-    loadings = estimates[estimates['op'] == '~'].copy()
-    loadings = loadings.rename(columns={
+    rows = []
+    for g in groups:
+        loadings = estimates[g][estimates[g]['op'] == '~'].copy()
+        loadings.insert(0, '課題', g)
+        rows.append(loadings)
+    table = pd.concat(rows, ignore_index=True).rename(columns={
         'rval': '潜在変数', 'lval': '観測変数', 'Estimate': '非標準化推定値',
         'Std. Err': '標準誤差', 'z-value': 'z値', 'p-value': 'p値', 'Est. Std': '標準化負荷量',
     })
-    cols = ['潜在変数', '観測変数', '非標準化推定値', '標準誤差', 'z値', 'p値', '標準化負荷量']
-    cols = [c for c in cols if c in loadings.columns]
-    return loadings[cols].reset_index(drop=True)
+    cols = ['課題', '潜在変数', '観測変数', '非標準化推定値', '標準誤差', 'z値', 'p値', '標準化負荷量']
+    return table[[c for c in cols if c in table.columns]]
 
 
-def build_cfa_factor_corr_table(estimates):
-    corr = estimates[(estimates['op'] == '~~') & (estimates['lval'] != estimates['rval'])].copy()
-    corr = corr[corr['lval'].isin(['ICL', 'ECL', 'GCL']) & corr['rval'].isin(['ICL', 'ECL', 'GCL'])]
-    corr = corr.rename(columns={
+def build_cfa_loadings_summary(loadings_table):
+    """課題(Q1〜10)をまたいだ標準化負荷量のばらつきを見る(配置不変性のおおまかな目安)。"""
+    s = loadings_table.groupby(['潜在変数', '観測変数'])['標準化負荷量'].agg(
+        平均='mean', 標準偏差='std', 最小='min', 最大='max').reset_index()
+    return s
+
+
+def build_cfa_factor_corr_table(groups, estimates):
+    rows = []
+    for g in groups:
+        est = estimates[g]
+        corr = est[(est['op'] == '~~') & (est['lval'] != est['rval'])].copy()
+        corr = corr[corr['lval'].isin(['ICL', 'ECL', 'GCL']) & corr['rval'].isin(['ICL', 'ECL', 'GCL'])]
+        corr.insert(0, '課題', g)
+        rows.append(corr)
+    table = pd.concat(rows, ignore_index=True).rename(columns={
         'lval': '因子1', 'rval': '因子2', 'Estimate': '非標準化共分散',
         'Est. Std': '標準化相関', 'p-value': 'p値',
     })
-    cols = ['因子1', '因子2', '非標準化共分散', '標準化相関', 'p値']
-    cols = [c for c in cols if c in corr.columns]
-    return corr[cols].reset_index(drop=True)
+    cols = ['課題', '因子1', '因子2', '非標準化共分散', '標準化相関', 'p値']
+    return table[[c for c in cols if c in table.columns]]
 
 
-def build_cfa_fit_table(stats_df):
-    stats_df = stats_df.T.reset_index()
-    stats_df.columns = ['指標', '値']
-    name_map = {
-        'DoF': '自由度(df)', 'DoF Baseline': '独立モデルの自由度', 'chi2': 'χ2',
-        'chi2 p-value': 'χ2 p値', 'chi2 Baseline': '独立モデルのχ2', 'CFI': 'CFI',
-        'GFI': 'GFI', 'AGFI': 'AGFI', 'NFI': 'NFI', 'TLI': 'TLI', 'RMSEA': 'RMSEA',
-        'AIC': 'AIC', 'BIC': 'BIC', 'LogLik': '対数尤度', 'SRMR': 'SRMR',
-    }
-    stats_df['指標'] = stats_df['指標'].map(lambda x: name_map.get(x, x))
-    return stats_df
+def build_cfa_factor_corr_summary(corr_table):
+    s = corr_table.groupby(['因子1', '因子2'])['標準化相関'].agg(
+        平均='mean', 標準偏差='std', 最小='min', 最大='max').reset_index()
+    return s
 
 
-def write_output(df_raw, reliability_table, item_detail_table, cfa_loadings, cfa_factor_corr, cfa_fit):
+def write_output(df_raw, df_subject, reliability_table, item_detail_table, cfa_overall_fit, cfa_per_group_fit,
+                  cfa_loadings, cfa_loadings_summary, cfa_factor_corr, cfa_factor_corr_summary):
     with pd.ExcelWriter(OUTPUT_XLSX, engine='openpyxl') as writer:
         reliability_table.to_excel(writer, sheet_name='Cronbach_alpha', index=False)
         item_detail_table.to_excel(writer, sheet_name='項目別詳細', index=False)
+        cfa_overall_fit.to_excel(writer, sheet_name='CFA_適合度指標', index=False)
+        cfa_per_group_fit.to_excel(writer, sheet_name='CFA_課題別適合度', index=False)
         cfa_loadings.to_excel(writer, sheet_name='CFA_因子負荷量', index=False)
+        cfa_loadings_summary.to_excel(writer, sheet_name='CFA_因子負荷量_要約', index=False)
         cfa_factor_corr.to_excel(writer, sheet_name='CFA_因子間相関', index=False)
-        cfa_fit.to_excel(writer, sheet_name='CFA_適合度指標', index=False)
+        cfa_factor_corr_summary.to_excel(writer, sheet_name='CFA_因子間相関_要約', index=False)
         notes = pd.DataFrame({'注記': [
-            f'データ: {SOURCE_XLSX} の Q1〜Q10 シート(設問1〜8の生スコア)を全被験者・全問題で統合して分析(N={len(df_raw)})。',
-            '各行は「1人の被験者が1問に解答した1回分」を1ケースとして扱っている(同一被験者の複数回答を区別せず分析)。',
+            f'データ: {SOURCE_XLSX} の Q1〜Q10 シート(設問1〜8の生スコア)。元データはN={len(df_raw)}'
+            f'(被験者{df_subject.shape[0]}人×課題10問)。',
             'ICL=内在的負荷(設問1,2)、ECL=外在的負荷(設問3,4,5)、GCL=学習関連負荷(設問6,7)、ME=精神的努力(設問8、単一項目)。',
+            "Cronbach's αは、各被験者が解いた10問すべてで項目ごとに平均してから(研究1と同様に集約)算出している。"
+            f'分析単位は被験者(N={df_subject.shape[0]})で、課題間の反復測定による疑似的なサンプルサイズの水増しを避けている。',
             'MEは単一項目のためCronbach\'s αおよびCFAの対象外(平均・SDのみ算出)。',
-            'CFAはICL/ECL/GCLの3因子相関モデル(最尤推定)。',
+            'CFAはICL/ECL/GCLの3因子相関モデル(最尤推定)を、課題(Q1〜10)ごとに別々に当てはめる多群分析'
+            '(配置不変モデル。負荷量・因子間相関は課題ごとに自由推定)。',
+            '「CFA_適合度指標」は10課題分のχ2・dfを合算し、独立モデルのχ2・dfも同様に合算してCFI・TLI・RMSEA・AICを'
+            '計算したもの(「全課題を同時に扱う」場合の適合度に相当)。RMSEAの分母はΣ(N_課題−1)を用いる。',
+            '課題ごとの個別の適合度・負荷量・因子間相関は「CFA_課題別適合度」「CFA_因子負荷量」「CFA_因子間相関」、'
+            'その課題間のばらつき(配置不変性のおおまかな目安)は各「_要約」シートを参照。',
+            '各課題はN=43と小さく、GCL(指標2個)など指標数の少ない因子では、課題によって残差分散が0に近い'
+            '不適解(Heywood case)が生じうる。課題別の表で異常値(負の分散、標準化負荷量が1を超える等)がないか確認すること。',
         ]})
         notes.to_excel(writer, sheet_name='注記', index=False)
 
@@ -203,20 +270,25 @@ def write_output(df_raw, reliability_table, item_detail_table, cfa_loadings, cfa
 def main():
     df = load_item_level_data(SOURCE_XLSX)
     print(f'読み込んだデータ件数: {len(df)}', file=sys.stderr)
+    df_subject = aggregate_by_subject(df)
+    print(f'被験者数(集約後): {len(df_subject)}', file=sys.stderr)
 
-    reliability_table = build_reliability_table(df)
-    item_detail_table = build_item_detail_table(df)
+    reliability_table = build_reliability_table(df_subject)
+    item_detail_table = build_item_detail_table(df_subject)
 
-    model, stats, estimates = run_cfa(df)
-    cfa_loadings = build_cfa_loadings_table(estimates)
-    cfa_factor_corr = build_cfa_factor_corr_table(estimates)
-    cfa_fit = build_cfa_fit_table(stats)
+    groups, stats, estimates, n_obs = run_multigroup_cfa(df)
+    cfa_overall_fit, cfa_per_group_fit = pool_fit_stats(groups, stats, n_obs)
+    cfa_loadings = build_cfa_loadings_table(groups, estimates)
+    cfa_loadings_summary = build_cfa_loadings_summary(cfa_loadings)
+    cfa_factor_corr = build_cfa_factor_corr_table(groups, estimates)
+    cfa_factor_corr_summary = build_cfa_factor_corr_summary(cfa_factor_corr)
 
-    write_output(df, reliability_table, item_detail_table, cfa_loadings, cfa_factor_corr, cfa_fit)
+    write_output(df, df_subject, reliability_table, item_detail_table, cfa_overall_fit, cfa_per_group_fit,
+                 cfa_loadings, cfa_loadings_summary, cfa_factor_corr, cfa_factor_corr_summary)
     print(f'出力完了: {OUTPUT_XLSX}', file=sys.stderr)
 
     print(reliability_table.to_string(index=False))
-    print(cfa_fit.to_string(index=False))
+    print(cfa_overall_fit.to_string(index=False))
 
 
 if __name__ == '__main__':

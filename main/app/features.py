@@ -35,9 +35,12 @@ SCREEN_W, SCREEN_H = 1920, 1080
 SCREEN_WIDTH_DEG = 53.0
 SACCADE_DEG_PER_SEC = 30.0
 SACCADE_SPEED = SACCADE_DEG_PER_SEC * SCREEN_W / SCREEN_WIDTH_DEG   # 約1087 px/s
-# 視線サンプルの間隔(約16.7ms)より十分大きい間隔は、連続とみなさない。
-MAX_GAP = 0.075
+# 有効サンプルの間隔が32ms未満なら欠損なし(連続)とみなす。32〜75msと425ms以上は理由不明の欠損。
+MAX_GAP = 0.032
 BLINK_RANGE = (0.075, 0.425)   # 有効サンプルの間隔がこの範囲(下限以上・上限未満)ならまばたき(秒)
+SAMPLING_HZ = 60             # アイトラッカーのサンプリング周波数(有効データ率の分母に使う)
+BLINK_TRIM = 0.05            # まばたきの前後、この時間以内のサンプルは削除する(秒)
+MIN_VALID_RATIO = 0.5        # 有効データ率がこれ未満の問題(セクション)は除外する
 MIN_FIXATION = 0.2          # これ未満の停留は数えない(秒)
 
 STROKE_FEATURES = [
@@ -51,12 +54,12 @@ STROKE_FEATURES = [
     'path_rate',                            # 1秒あたりに描いた線の長さ(px/s)
 ]
 GAZE_FEATURES = [
-    'valid_ratio',                          # 視線が取れているサンプルの割合
+    'valid_ratio',                          # 有効データ率: 有効サンプル数 / (区間の秒数×60Hz)
     'gaze_v_mean', 'gaze_v_std', 'gaze_v_p90',  # 視線速度(px/s)
     'sac_rate',                             # 1秒あたりのサッケード数
     'fix_mean', 'fix_std',                  # 停留時間(s)
     'gaze_x_std', 'gaze_y_std',             # 視線位置のばらつき(px)
-    'blink_rate', 'blink_mean',             # 1秒あたりのまばたき数、まばたきの長さ(s)
+    'blink_count', 'blink_mean',            # 区間内のまばたき回数、まばたきの継続時間の平均(ms)
 ]
 FEATURES = STROKE_FEATURES + GAZE_FEATURES
 TARGETS = ['ICL', 'ECL', 'GCL']
@@ -126,11 +129,12 @@ def _add_screen_coords(df: pd.DataFrame, raw: list) -> pd.DataFrame:
 
 
 def load_gaze(path: str, t0_ms: float) -> pd.DataFrame:
-    """視線CSVを読み、開始時刻からの秒数 t、左右それぞれのピクセル座標(l_x,l_y,r_x,r_y)、
+    """視線CSVを読み、欠損の扱いとまばたき前後の削除をしたうえで(remove_missing)、
+    開始時刻からの秒数 t、左右それぞれのピクセル座標(l_x,l_y,r_x,r_y)、
     両目の平均座標(x, y)、左右それぞれの瞳孔径(l_p・r_p、有効なサンプルのみ。単位はミリメートル)
     を持つ表にする。
 
-    片目・両目がNaNの行(まばたきや取得失敗)は、そのままNaNで残す。瞳孔径の列(left_pupil・
+    欠損した行・削除した行は、値をNaNにして残す。列 acquired は、4値がそろって取得できた行。瞳孔径の列(left_pupil・
     right_pupil と、それぞれの *_valid)が無いCSV(backend/main.pyの対応前に記録した古いデータ)は
     l_p・r_p を全行NaNにする。
     """
@@ -145,7 +149,34 @@ def load_gaze(path: str, t0_ms: float) -> pd.DataFrame:
             out[eye] = df[col].where(df[f'{col}_valid'] == 1)
         else:
             out[eye] = np.nan
-    return out.sort_values('t').reset_index(drop=True)
+    return remove_missing(out.sort_values('t').reset_index(drop=True))
+
+
+def remove_missing(g: pd.DataFrame) -> pd.DataFrame:
+    """欠損の扱い(宮﨑ら DEIM 2023)。g は時刻順の視線サンプル。
+    ・左右の注視点と左右の瞳孔径のうち1つでも欠けた行は、すべて欠損にする
+    ・まばたき(有効サンプルの間隔が75ms以上425ms未満)の直前・直後50ms以内のサンプルも削除する
+    acquired は削除前に4値がそろっていた行(まばたきの判定と有効データ率に使う)。
+    """
+    cols = ['l_x', 'l_y', 'r_x', 'r_y', 'l_p', 'r_p']
+    acquired = g[cols].notna().all(axis=1).values
+    t = g['t'].values
+    ta = t[acquired]
+    keep = acquired.copy()
+    gaps = np.diff(ta)
+    for i in np.flatnonzero((gaps >= BLINK_RANGE[0]) & (gaps < BLINK_RANGE[1])):
+        keep &= ~((t >= ta[i] - BLINK_TRIM) & (t <= ta[i]))
+        keep &= ~((t >= ta[i + 1]) & (t <= ta[i + 1] + BLINK_TRIM))
+    g = g.copy()
+    g.loc[~keep, cols + ['x', 'y']] = np.nan
+    g['acquired'] = acquired
+    return g
+
+
+def valid_ratio(gaze: pd.DataFrame, start: float, end: float) -> float:
+    """有効データ率(サンプル充足率): 4値がそろったサンプル数 / (区間の秒数×60Hz)。"""
+    w = gaze[(gaze['t'] >= start) & (gaze['t'] < end)]
+    return float(w['acquired'].sum() / ((end - start) * SAMPLING_HZ))
 
 
 def stroke_features(events: pd.DataFrame, start: float, end: float) -> Dict[str, float]:
@@ -202,7 +233,7 @@ def _runs(flags: np.ndarray, times: np.ndarray, dt: float) -> List[float]:
     """flags が True の連続区間の長さ(秒)。times が MAX_GAP を超えて飛んだら区間を切る。"""
     durations, run_start, prev = [], None, None
     for flag, t in zip(flags, times):
-        if prev is not None and t - prev > MAX_GAP and run_start is not None:
+        if prev is not None and t - prev >= MAX_GAP and run_start is not None:
             durations.append(prev - run_start + dt)
             run_start = None
         if flag and run_start is None:
@@ -216,8 +247,26 @@ def _runs(flags: np.ndarray, times: np.ndarray, dt: float) -> List[float]:
     return durations
 
 
+def blink_valid_features(w: pd.DataFrame, length: float) -> Dict[str, float]:
+    """まばたきと有効データ率(宮﨑ら DEIM 2023 の定義)。w は区間内の視線サンプル、length は区間の秒数。
+
+    ・左右の注視点と左右の瞳孔径の4つのうち1つでも欠損した時刻は、全体を欠損とする(3.3.1節)
+    ・欠損を除いた隣り合うサンプルの時間間隔が75ms以上425ms未満なら、まばたき1回(継続時間=その間隔)
+      (32〜75msと425ms以上は理由不明の欠損で、まばたきに数えない)
+    ・回数は区間内の合計、継続時間の平均・標準偏差(1/n)・最大はミリ秒
+    ・有効データ率は、有効サンプル数 / 本来得られるサンプル数(区間の秒数×60Hz)(5.1節)
+    論文の区間(セクション)は解答状態ごとだが、このプロジェクトでは状態ラベルが無いので問題1問を区間とする。
+    """
+    ok = w['acquired'].values.astype(bool)
+    gaps = np.diff(w['t'].values[ok])
+    blinks = gaps[(gaps >= BLINK_RANGE[0]) & (gaps < BLINK_RANGE[1])] * 1000
+    sd, ave, mx = _std_mean_max(blinks)
+    return {'valid_ratio': float(ok.sum() / (length * SAMPLING_HZ)), 'blink_count': float(len(blinks)),
+            'blink_mean': ave, 'blink_sd': sd, 'blink_max': mx}
+
+
 def _gaze_kinematics(w: pd.DataFrame, x_col: str = 'x', y_col: str = 'y') -> Optional[dict]:
-    """視線の窓から、有効サンプルの時刻・座標・速度と、まばたき区間を取り出す。
+    """視線の窓から、有効サンプルの時刻・座標・速度を取り出す。
 
     gaze_features と features_as_old.py の両方が、同じ定義で使う共通処理。
     x_col・y_col を指定すると、両目の平均(既定)ではなく片目(l_x/l_y・r_x/r_y)だけで計算できる
@@ -228,20 +277,16 @@ def _gaze_kinematics(w: pd.DataFrame, x_col: str = 'x', y_col: str = 'y') -> Opt
         return None
     dt = float(np.median(np.diff(w['t'].values)))
     valid = w[x_col].notna().values
-    # まばたき: 隣り合う有効サンプルの時間間隔(欠損した行がNaNでも、行ごと無くても同じように測れる)
-    intervals = np.diff(w['t'].values[valid])
-    blinks = [float(d) for d in intervals if BLINK_RANGE[0] <= d < BLINK_RANGE[1]]
-
     g = w[valid]
     if len(g) < 3:
-        return {'valid_ratio': float(valid.mean()), 'blinks': blinks, 'g': g, 'speed': np.array([]), 't_speed': np.array([])}
+        return {'g': g, 'speed': np.array([]), 't_speed': np.array([])}
 
     t, x, y = g['t'].values, g[x_col].values, g[y_col].values
     gap = np.diff(t)
-    ok = (gap > 0) & (gap <= MAX_GAP)
+    ok = (gap > 0) & (gap < MAX_GAP)
     speed = np.hypot(np.diff(x), np.diff(y))[ok] / gap[ok]
     t_speed = t[1:][ok]
-    return {'valid_ratio': float(valid.mean()), 'blinks': blinks, 'g': g, 'dt': dt, 'speed': speed, 't_speed': t_speed}
+    return {'g': g, 'dt': dt, 'speed': speed, 't_speed': t_speed}
 
 
 def gaze_features(gaze: pd.DataFrame, start: float, end: float) -> Dict[str, float]:
@@ -249,13 +294,11 @@ def gaze_features(gaze: pd.DataFrame, start: float, end: float) -> Dict[str, flo
     length = end - start
     w = gaze[(gaze['t'] >= start) & (gaze['t'] < end)]
     f = dict.fromkeys(GAZE_FEATURES, 0.0)
+    bv = blink_valid_features(w, length)
+    f.update({k: bv[k] for k in ('valid_ratio', 'blink_count', 'blink_mean')})
     k = _gaze_kinematics(w)
     if k is None:
         return f
-    f['valid_ratio'] = k['valid_ratio']
-    f['blink_rate'] = len(k['blinks']) / length
-    f['blink_mean'] = float(np.mean(k['blinks'])) if k['blinks'] else 0.0
-
     speed, t_speed, g = k['speed'], k['t_speed'], k['g']
     if len(speed) == 0:
         return f
@@ -316,6 +359,8 @@ def extract_user(user_dir: str, window: float = 30) -> pd.DataFrame:
         gaze = load_gaze(paths['gaze'], basic['start'])
         scores = questionnaire_scores(paths['questionnaire'])
         duration = (basic['end'] - basic['start']) / 1000
+        if valid_ratio(gaze, 0.0, duration) < MIN_VALID_RATIO:
+            continue   # 有効データ率が50%未満の問題は除外
         user = str(basic.get('userNumber', os.path.basename(os.path.normpath(user_dir))))
 
         for i, (start, end) in enumerate(make_windows(duration, window)):
